@@ -84,3 +84,17 @@ docker compose logs -f app
 docker compose down
 docker compose down -v
 ```
+
+## Source bundle
+
+`project-full-source.txt` is a single self-contained dump of the whole project — every tracked file,
+in full, with a directory tree, a file inventory and per-file sections. Regenerate it after any
+change:
+
+```bash
+python3 tools/generate-source-bundle.py
+```
+
+It reads the git file list (falling back to a directory walk outside a repository) and excludes
+build output, VCS metadata, IDE state and the local Maven distribution. Binary files are listed in
+the inventory but not inlined.
