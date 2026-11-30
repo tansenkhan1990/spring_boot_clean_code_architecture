@@ -6,7 +6,6 @@ import com.example.ecommerce.inventory.application.port.InventoryRepository;
 import com.example.ecommerce.inventory.application.port.ReservationRepository;
 import com.example.ecommerce.inventory.domain.InventoryItem;
 import com.example.ecommerce.inventory.domain.StockReservation;
-import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.IdGenerator;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
@@ -35,17 +34,14 @@ public final class StockServiceUseCase implements StockService {
     private final ReservationRepository reservations;
     private final UnitOfWork unitOfWork;
     private final IdGenerator idGenerator;
-    private final Clock clock;
     private final Duration reservationTtl;
 
     public StockServiceUseCase(InventoryRepository inventory, ReservationRepository reservations,
-                               UnitOfWork unitOfWork, IdGenerator idGenerator, Clock clock,
-                               Duration reservationTtl) {
+                               UnitOfWork unitOfWork, IdGenerator idGenerator, Duration reservationTtl) {
         this.inventory = inventory;
         this.reservations = reservations;
         this.unitOfWork = unitOfWork;
         this.idGenerator = idGenerator;
-        this.clock = clock;
         this.reservationTtl = reservationTtl;
     }
 
@@ -99,7 +95,7 @@ public final class StockServiceUseCase implements StockService {
     @Override
     public int available(ProductId productId) {
         return unitOfWork.inReadOnlyTransaction(() -> inventory.findByProductId(productId)
-                .map(InventoryItem::available)
+                .map(item -> item.available())
                 .orElseThrow(() -> new BusinessRuleViolation(ErrorCode.INVENTORY_NOT_FOUND, "inventory not found")));
     }
 
@@ -110,7 +106,7 @@ public final class StockServiceUseCase implements StockService {
         if (orderReservations.isEmpty()) {
             return;
         }
-        List<ProductId> productIds = orderReservations.stream().map(StockReservation::productId).distinct().toList();
+        List<ProductId> productIds = orderReservations.stream().map(reservation -> reservation.productId()).distinct().toList();
         Map<ProductId, InventoryItem> items = new LinkedHashMap<>();
         for (InventoryItem item : lockItemsInOrder(productIds)) {
             items.put(item.productId(), item);
@@ -148,7 +144,7 @@ public final class StockServiceUseCase implements StockService {
             if (line.quantity() <= 0) {
                 throw new BusinessRuleViolation(ErrorCode.INVALID_QUANTITY, "reservation quantity must be positive");
             }
-            merged.merge(line.productId(), line.quantity(), Integer::sum);
+            merged.merge(line.productId(), line.quantity(), (a, b) -> a + b);
         }
         return merged;
     }

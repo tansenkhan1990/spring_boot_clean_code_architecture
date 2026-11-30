@@ -11,7 +11,6 @@ import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.InboxStore;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
-import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.id.CustomerId;
 
 import java.time.Instant;

@@ -7,7 +7,6 @@ import com.example.ecommerce.payment.application.port.PaymentGateway;
 import com.example.ecommerce.payment.application.port.PaymentRepository;
 import com.example.ecommerce.payment.domain.AttemptOutcome;
 import com.example.ecommerce.payment.domain.Payment;
-import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.IdGenerator;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
@@ -26,16 +25,14 @@ public final class PaymentOperationsService implements PaymentOperations {
     private final PaymentGateway gateway;
     private final UnitOfWork unitOfWork;
     private final IdGenerator idGenerator;
-    private final Clock clock;
     private final String providerName;
 
     public PaymentOperationsService(PaymentRepository payments, PaymentGateway gateway, UnitOfWork unitOfWork,
-                                    IdGenerator idGenerator, Clock clock, String providerName) {
+                                    IdGenerator idGenerator, String providerName) {
         this.payments = payments;
         this.gateway = gateway;
         this.unitOfWork = unitOfWork;
         this.idGenerator = idGenerator;
-        this.clock = clock;
         this.providerName = providerName;
     }
 
@@ -75,8 +72,15 @@ public final class PaymentOperationsService implements PaymentOperations {
                 case PaymentGateway.AuthorizationResult.Declined declined ->
                         locked.completeAttempt(attemptNumber, AttemptOutcome.DECLINED, null,
                                 declined.declineCode(), now);
-                case PaymentGateway.AuthorizationResult.Ambiguous ambiguous ->
-                        locked.completeAttempt(attemptNumber, AttemptOutcome.UNKNOWN, null, ambiguous.reason(), now);
+                case PaymentGateway.AuthorizationResult.Ambiguous ambiguous -> {
+                    locked.completeAttempt(attemptNumber, AttemptOutcome.UNKNOWN, ambiguous.providerReference(),
+                            ambiguous.reason(), now);
+                    // Record the reference even though the outcome is unknown: without it the
+                    // payment can never be reconciled and the money state stays unsettled forever.
+                    if (ambiguous.providerReference() != null) {
+                        locked.attachProviderReference(ambiguous.providerReference());
+                    }
+                }
                 case PaymentGateway.AuthorizationResult.ProviderError error ->
                         locked.completeAttempt(attemptNumber, AttemptOutcome.ERROR, null, error.reason(), now);
             }
@@ -160,7 +164,7 @@ public final class PaymentOperationsService implements PaymentOperations {
             case PaymentGateway.ProviderStatus.Declined declined ->
                     new ReconciliationOutcome(ReconciliationOutcome.Kind.DECLINED, null,
                             declined.declineCode(), null);
-            case PaymentGateway.ProviderStatus.NotFound notFound ->
+            case PaymentGateway.ProviderStatus.NotFound _ ->
                     new ReconciliationOutcome(ReconciliationOutcome.Kind.DECLINED, null, "PROVIDER_NOT_FOUND",
                             "provider has no record of this payment");
             case PaymentGateway.ProviderStatus.Unknown unknown ->

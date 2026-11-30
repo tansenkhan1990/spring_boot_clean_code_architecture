@@ -70,7 +70,8 @@ public final class OutboxStoreAdapter implements OutboxStore {
         return repository.claimPending(now, PageRequest.of(0, Math.max(1, limit))).stream()
                 .map(entity -> new OutboxRecord(entity.getId(), entity.getAggregateType(), entity.getAggregateId(),
                         entity.getEventType(), entity.getEventVersion(), entity.getTopic(),
-                        entity.getPartitionKey(), entity.getPayload(), entity.getHeaders()))
+                        entity.getPartitionKey(), entity.getPayload(), entity.getHeaders(),
+                        entity.getAttemptCount()))
                 .toList();
     }
 
@@ -119,6 +120,11 @@ public final class OutboxStoreAdapter implements OutboxStore {
     public static Duration backoff(int attempt) {
         long seconds = Math.min(MAX_BACKOFF.toSeconds(), (long) Math.pow(2, Math.min(attempt, 10)));
         return BASE_BACKOFF.multipliedBy(Math.max(1, seconds));
+    }
+
+    /** Backoff for the next attempt, given how many attempts have already failed. */
+    public static Duration backoffForAttempt(int attemptsAlreadyFailed) {
+        return backoff(Math.max(1, attemptsAlreadyFailed));
     }
 
     private Map<String, Object> envelope(UUID eventId, DomainEvent event) {

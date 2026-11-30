@@ -24,6 +24,14 @@ public interface IdempotencyStore {
      */
     void release(IdempotencyScope scope, String fingerprint);
 
+    /**
+     * Deletes records created before {@code cutoff}. Without this the table grows without bound:
+     * every checkout leaves a row that is never read again once its retention window has passed.
+     *
+     * @return the number of rows deleted
+     */
+    int deleteCreatedBefore(Instant cutoff, int limit);
+
     record IdempotencyScope(UUID customerId, String operation, String key) {
     }
 

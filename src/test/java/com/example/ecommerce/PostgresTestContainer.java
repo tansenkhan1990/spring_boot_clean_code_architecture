@@ -3,7 +3,7 @@ package com.example.ecommerce;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /**
@@ -24,8 +24,8 @@ public class PostgresTestContainer {
     @Bean
     @ServiceConnection
     @SuppressWarnings("resource")
-    PostgreSQLContainer<?> postgresContainer() {
-        return new PostgreSQLContainer<>(POSTGRES_IMAGE)
+    PostgreSQLContainer postgresContainer() {
+        return new PostgreSQLContainer(POSTGRES_IMAGE)
                 .withDatabaseName("ecommerce")
                 .withUsername("ecommerce")
                 .withPassword("ecommerce")

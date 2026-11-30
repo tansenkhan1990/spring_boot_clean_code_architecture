@@ -146,7 +146,7 @@ public final class ShoppingCart extends AggregateRoot {
     }
 
     public int itemCount() {
-        return items.stream().mapToInt(CartItem::quantity).sum();
+        return items.stream().mapToInt(item -> item.quantity()).sum();
     }
 
     public Optional<CartItem> item(CartItemId itemId) {

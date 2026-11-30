@@ -6,7 +6,6 @@ import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.id.CategoryId;
 
 import java.time.Instant;
-import java.util.Objects;
 
 public final class Category extends AggregateRoot {
 

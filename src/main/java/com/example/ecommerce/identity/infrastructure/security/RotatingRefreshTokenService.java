@@ -3,7 +3,6 @@ package com.example.ecommerce.identity.infrastructure.security;
 import com.example.ecommerce.identity.application.port.RefreshTokenRepository;
 import com.example.ecommerce.identity.application.port.RefreshTokenService;
 import com.example.ecommerce.identity.domain.RefreshToken;
-import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.IdGenerator;
 import com.example.ecommerce.shared.domain.id.AccountId;
 
@@ -32,15 +31,13 @@ public final class RotatingRefreshTokenService implements RefreshTokenService {
 
     private final RefreshTokenRepository repository;
     private final IdGenerator idGenerator;
-    private final Clock clock;
     private final Duration refreshTokenTtl;
     private final SecureRandom random = new SecureRandom();
 
-    public RotatingRefreshTokenService(RefreshTokenRepository repository, IdGenerator idGenerator, Clock clock,
+    public RotatingRefreshTokenService(RefreshTokenRepository repository, IdGenerator idGenerator,
                                        Duration refreshTokenTtl) {
         this.repository = Objects.requireNonNull(repository, "repository");
         this.idGenerator = Objects.requireNonNull(idGenerator, "idGenerator");
-        this.clock = Objects.requireNonNull(clock, "clock");
         this.refreshTokenTtl = Objects.requireNonNull(refreshTokenTtl, "refreshTokenTtl");
     }
 

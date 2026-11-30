@@ -209,7 +209,7 @@ public class CatalogueController {
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<?> deactivateProduct(@PathVariable UUID productId, HttpServletRequest servletRequest) {
         return switch (deactivateProduct.execute(new ProductId(productId))) {
-            case UseCaseResult.Success<Void> ignored -> ResponseEntity.status(HttpStatus.NO_CONTENT).build();
+            case UseCaseResult.Success<Void> _ -> ResponseEntity.status(HttpStatus.NO_CONTENT).build();
             case UseCaseResult.Failure<?> failure ->
                     ApiExceptionHandler.fromFailure(failure, servletRequest.getRequestURI());
         };

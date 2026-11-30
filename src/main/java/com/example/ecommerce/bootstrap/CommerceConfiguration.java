@@ -23,6 +23,7 @@ import com.example.ecommerce.payment.application.PaymentOperationsService;
 import com.example.ecommerce.payment.application.port.PaymentGateway;
 import com.example.ecommerce.payment.application.port.PaymentRepository;
 import com.example.ecommerce.payment.application.usecase.GetPayment;
+import com.example.ecommerce.payment.infrastructure.gateway.ResilientPaymentGateway;
 import com.example.ecommerce.payment.infrastructure.gateway.SimulatedPaymentGateway;
 import com.example.ecommerce.payment.infrastructure.persistence.PaymentJpaRepository;
 import com.example.ecommerce.payment.infrastructure.persistence.PaymentPersistenceAdapter;
@@ -63,10 +64,10 @@ public class CommerceConfiguration {
     @Bean
     public StockServiceUseCase stockServiceUseCase(InventoryRepository inventoryRepository,
                                                    ReservationRepository reservationRepository,
-                                                   UnitOfWork unitOfWork, IdGenerator idGenerator, Clock clock,
+                                                   UnitOfWork unitOfWork, IdGenerator idGenerator,
                                                    AppProperties properties) {
         return new StockServiceUseCase(inventoryRepository, reservationRepository, unitOfWork, idGenerator,
-                clock, properties.checkout().reservationTtl());
+                properties.checkout().reservationTtl());
     }
 
     @Bean
@@ -110,30 +111,24 @@ public class CommerceConfiguration {
 
     @Bean
     public PaymentGateway paymentGateway(AppProperties properties) {
-        return new SimulatedPaymentGateway(properties.payment().simulator().declineSuffix(),
+        PaymentGateway simulator = new SimulatedPaymentGateway(properties.payment().simulator().declineSuffix(),
                 properties.payment().simulator().ambiguousSuffix());
+        // The timeout and circuit breaker are applied here, not inside the provider, so the policy
+        // is identical for every provider implementation.
+        return ResilientPaymentGateway.around(simulator, properties.checkout().providerTimeout());
     }
 
     @Bean
     public PaymentOperationsService paymentOperationsService(PaymentRepository paymentRepository,
                                                              PaymentGateway paymentGateway,
                                                              UnitOfWork unitOfWork, IdGenerator idGenerator,
-                                                             Clock clock,
-                                                             @org.springframework.beans.factory.annotation.Value("${app.payment.provider:simulator}") String providerName) {
-        return new PaymentOperationsService(paymentRepository, paymentGateway, unitOfWork, idGenerator, clock,
-                providerName);
+                                                             AppProperties properties) {
+        return new PaymentOperationsService(paymentRepository, paymentGateway, unitOfWork, idGenerator,
+                properties.payment().provider());
     }
 
     @Bean
     public GetPayment getPayment(PaymentRepository paymentRepository, UnitOfWork unitOfWork) {
         return new GetPayment(paymentRepository, unitOfWork);
-    }
-
-    @Bean
-    public com.example.ecommerce.payment.application.usecase.ConfirmPayment confirmPayment(
-            PaymentRepository paymentRepository, PaymentOperationsService paymentOperationsService,
-            UnitOfWork unitOfWork, Clock clock) {
-        return new com.example.ecommerce.payment.application.usecase.ConfirmPayment(paymentRepository,
-                paymentOperationsService, unitOfWork, clock);
     }
 }

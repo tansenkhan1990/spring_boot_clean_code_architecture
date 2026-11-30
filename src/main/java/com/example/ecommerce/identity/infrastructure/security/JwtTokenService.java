@@ -43,7 +43,7 @@ public final class JwtTokenService implements TokenService {
                 .issuedAt(now)
                 .expiresAt(expiresAt)
                 .claim("customerId", customerId.value().toString())
-                .claim("roles", roles.stream().map(Enum::name).sorted().toList())
+                .claim("roles", roles.stream().map(role -> role.name()).sorted().toList())
                 .build();
         String token = encoder.encode(JwtEncoderParameters.from(claims)).getTokenValue();
         return new IssuedAccessToken(token, expiresAt);

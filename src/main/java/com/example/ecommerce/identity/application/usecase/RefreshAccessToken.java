@@ -45,11 +45,11 @@ public final class RefreshAccessToken {
                 yield UseCaseResult.ok(new IssuedTokens(access.token(), rotated.token().rawToken(),
                         access.expiresInSeconds(now), rotated.token().expiresInSeconds()));
             }
-            case RefreshTokenService.RotationOutcome.Reused ignored ->
+            case RefreshTokenService.RotationOutcome.Reused _ ->
                     UseCaseResult.fail(ErrorCode.REFRESH_TOKEN_REUSED, "refresh token reuse detected; sessions revoked");
-            case RefreshTokenService.RotationOutcome.Expired ignored ->
+            case RefreshTokenService.RotationOutcome.Expired _ ->
                     UseCaseResult.fail(ErrorCode.INVALID_REFRESH_TOKEN, "refresh token expired");
-            case RefreshTokenService.RotationOutcome.Unknown ignored ->
+            case RefreshTokenService.RotationOutcome.Unknown _ ->
                     UseCaseResult.fail(ErrorCode.INVALID_REFRESH_TOKEN, "refresh token is not valid");
         };
     }

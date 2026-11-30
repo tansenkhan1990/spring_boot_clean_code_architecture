@@ -52,13 +52,13 @@ public final class ErrorCodeStatus {
             Map.entry(ErrorCode.CHECKOUT_IN_PROGRESS, HttpStatus.CONFLICT),
             Map.entry(ErrorCode.IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST, HttpStatus.CONFLICT),
 
-            Map.entry(ErrorCode.INVALID_PRICE, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.INVALID_CURRENCY, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.INVALID_QUANTITY, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.CURRENCY_MISMATCH, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.PRODUCT_NOT_PURCHASABLE, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.QUANTITY_EXCEEDS_AVAILABLE, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.IDEMPOTENCY_KEY_INVALID, HttpStatus.UNPROCESSABLE_ENTITY),
+            Map.entry(ErrorCode.INVALID_PRICE, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.INVALID_CURRENCY, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.INVALID_QUANTITY, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.CURRENCY_MISMATCH, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.PRODUCT_NOT_PURCHASABLE, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.QUANTITY_EXCEEDS_AVAILABLE, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.IDEMPOTENCY_KEY_INVALID, HttpStatus.UNPROCESSABLE_CONTENT),
 
             Map.entry(ErrorCode.PAYMENT_DECLINED, HttpStatus.PAYMENT_REQUIRED),
             Map.entry(ErrorCode.PAYMENT_PENDING, HttpStatus.ACCEPTED),
@@ -68,6 +68,6 @@ public final class ErrorCodeStatus {
     }
 
     public static HttpStatus of(ErrorCode code) {
-        return STATUSES.getOrDefault(code, HttpStatus.UNPROCESSABLE_ENTITY);
+        return STATUSES.getOrDefault(code, HttpStatus.UNPROCESSABLE_CONTENT);
     }
 }

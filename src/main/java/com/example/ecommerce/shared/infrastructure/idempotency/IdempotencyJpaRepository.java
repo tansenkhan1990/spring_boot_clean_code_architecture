@@ -35,4 +35,20 @@ public interface IdempotencyJpaRepository extends JpaRepository<IdempotencyRecor
     int tryInsert(@Param("id") UUID id, @Param("customerId") UUID customerId, @Param("operation") String operation,
                   @Param("key") String key, @Param("fingerprint") String fingerprint,
                   @Param("claimExpiresAt") Instant claimExpiresAt, @Param("now") Instant now);
+
+    /**
+     * Deletes a bounded batch of expired records. The limit keeps the delete short so it never holds
+     * a long lock on a large table.
+     */
+    @Modifying
+    @Query(value = """
+            delete from idempotency_records
+            where id in (
+                select id from idempotency_records
+                where created_at < :cutoff
+                order by created_at asc
+                limit :limit
+            )
+            """, nativeQuery = true)
+    int deleteCreatedBefore(@Param("cutoff") Instant cutoff, @Param("limit") int limit);
 }

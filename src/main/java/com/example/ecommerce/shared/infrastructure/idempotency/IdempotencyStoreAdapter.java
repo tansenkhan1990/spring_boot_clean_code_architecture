@@ -104,6 +104,12 @@ public final class IdempotencyStoreAdapter implements IdempotencyStore {
         });
     }
 
+    @Override
+    @Transactional
+    public int deleteCreatedBefore(Instant cutoff, int limit) {
+        return repository.deleteCreatedBefore(cutoff, Math.max(1, limit));
+    }
+
     private IdempotencyRecord toView(IdempotencyRecordJpaEntity record) {
         return new IdempotencyRecord(record.getCustomerId(), record.getOperation(), record.getIdempotencyKey(),
                 record.getRequestFingerprint(), record.getStatus(),

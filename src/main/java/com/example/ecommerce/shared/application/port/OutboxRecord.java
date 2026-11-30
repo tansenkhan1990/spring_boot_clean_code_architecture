@@ -12,5 +12,6 @@ public record OutboxRecord(
         String topic,
         String partitionKey,
         String payload,
-        String headers) {
+        String headers,
+        int attemptCount) {
 }

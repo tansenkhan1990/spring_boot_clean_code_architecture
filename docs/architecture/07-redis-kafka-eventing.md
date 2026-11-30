@@ -195,7 +195,15 @@ key is used instead — a deliberate correction, recorded in ADR-018.
 ### D3. Retention and growth
 
 Inbox rows are retained 30 days (longer than the 7-day topic retention, so no redelivery can escape
-dedupe) and purged in batches of 10 000 by a scheduled worker. Row growth is bounded by event volume.
+dedupe) and purged in batches of 1 000 by a scheduled worker. Row growth is bounded by event volume.
+
+Idempotency records are retained for the published `Idempotency-Key` window (7 days, see the API
+contract) and purged by the same worker. Without that purge the table grows without bound: every
+checkout leaves a row that is never read again once the client's retry window has passed.
+
+Both purges are implemented in `PurgeRetentionRecords` and driven by `ScheduledWorkers`; each table
+is deleted in a bounded batch so the statement never holds a long lock. The retention periods are
+`app.checkout.idempotency-ttl` and `app.messaging.inbox-retention`.
 
 ### D4. Failure handling
 

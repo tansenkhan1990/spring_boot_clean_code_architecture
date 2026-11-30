@@ -78,7 +78,7 @@ public final class OrderLifecycleService implements OrderLifecycle {
 
     static OrderView toView(Order order) {
         return new OrderView(order.id().value(), order.customerId().value(), order.status().name(),
-                order.total(), order.paymentId().map(PaymentId::value).orElse(null), order.placedAt(),
+                order.total(), order.paymentId().map(id -> id.value()).orElse(null), order.placedAt(),
                 order.paidAt(), order.cancelledAt(), order.cancelReason(), order.version(),
                 order.items().stream()
                         .map(item -> new OrderView.Line(item.productId().value(), item.productName(),

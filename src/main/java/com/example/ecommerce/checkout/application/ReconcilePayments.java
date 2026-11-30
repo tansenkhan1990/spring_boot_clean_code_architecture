@@ -5,14 +5,17 @@ import com.example.ecommerce.inventory.api.StockService;
 import com.example.ecommerce.order.api.OrderLifecycle;
 import com.example.ecommerce.payment.api.PaymentOperations;
 import com.example.ecommerce.payment.api.PaymentView;
+import com.example.ecommerce.shared.application.UseCaseResult;
 import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
+import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.id.CustomerId;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Resolves payments whose provider outcome was ambiguous. It never assumes failure: only a
@@ -50,6 +53,28 @@ public final class ReconcilePayments {
             }
         }
         return resolved;
+    }
+
+    /**
+     * Reconciles a single payment on demand, for the manual-confirmation endpoint.
+     *
+     * <p>This lives here rather than in the payment module because applying an outcome is a
+     * cross-module effect: the payment, the order, the stock reservation and the cart must all move
+     * together. Confirming only the payment would leave an order stuck in {@code PENDING_PAYMENT}
+     * with stock reserved forever.</p>
+     */
+    public UseCaseResult<PaymentView> executeFor(UUID paymentId, CustomerId requester, boolean admin) {
+        try {
+            PaymentView payment = payments.require(paymentId);
+            if (!admin && !payment.customerId().equals(requester.value())) {
+                throw new BusinessRuleViolation(ErrorCode.ACCESS_DENIED, "payment belongs to another customer");
+            }
+            Instant now = clock.now();
+            reconcileOne(payment, now);
+            return UseCaseResult.ok(payments.require(paymentId));
+        } catch (BusinessRuleViolation e) {
+            return UseCaseResult.fail(e.code(), e.detail());
+        }
     }
 
     private boolean reconcileOne(PaymentView payment, Instant now) {

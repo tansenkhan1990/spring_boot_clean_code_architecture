@@ -31,8 +31,9 @@ app:
     poll-interval: PT1H
   checkout:
     reservation-sweep-interval: PT1H
+    idempotency-purge-interval: PT1H
 
 logging:
   level:
     root: WARN
-    com.example.ecommerce: INFO
+    "[com.example.ecommerce]": INFO

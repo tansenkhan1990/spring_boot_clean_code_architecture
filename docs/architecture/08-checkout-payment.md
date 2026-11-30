@@ -60,13 +60,21 @@ POST /checkout  (Idempotency-Key: K, fingerprint F)
   ├─ COMMIT
   ├─ provider.authorize(paymentId, amount, currency)  ← OUTSIDE any transaction, 5 s timeout,
   │                                                     Resilience4j circuit breaker
+  │                                                     (ResilientPaymentGateway decorator)
   └─ TX2  approved  → payment.succeed(ref), order.markPaid, reservation.commit, outbox → 201 PAID
           declined  → payment.decline(code), order.cancel("PAYMENT_DECLINED"),
                       reservation.release, cart.reactivate, outbox           → 402
-          ambiguous → payment.requireReconciliation(reason), outbox             → 202
+          ambiguous → payment.requireReconciliation(reason) + record the provider reference
+                      (without it reconciliation can never resolve the payment), outbox → 202
           update idempotency stored response to the final status/body
           COMMIT
 ```
+
+The timeout and circuit breaker are applied by `ResilientPaymentGateway`, a decorator around the
+provider implementation, so the policy is identical for every provider and the provider itself stays
+free of resilience concerns. A timeout or an open circuit is reported as `Ambiguous`, never as a
+decline: a decline triggers compensation that releases stock and cancels an order that may already
+be paid for.
 
 Why the provisional `COMPLETED` in TX1: it guarantees that a crash before TX2 still leaves exactly one
 order and one payment for the key, and a replay returns "order pending" rather than creating a second

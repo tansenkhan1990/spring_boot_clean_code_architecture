@@ -42,7 +42,7 @@ public final class ReleaseExpiredReservations {
             }
             Map<ProductId, InventoryItem> items = new LinkedHashMap<>();
             for (InventoryItem item : inventory.findByProductIdsForUpdate(
-                    expired.stream().map(StockReservation::productId).distinct().toList())) {
+                    expired.stream().map(reservation -> reservation.productId()).distinct().toList())) {
                 items.put(item.productId(), item);
             }
             int released = 0;

@@ -43,18 +43,23 @@ public record AppProperties(
 
     public record Messaging(
             String type,
-            String topicPrefix) {
+            String topicPrefix,
+            Duration inboxRetention) {
     }
 
     public record Checkout(
             Duration reservationTtl,
             Duration idempotencyTtl,
             Duration claimTtl,
-            Duration providerTimeout) {
+            Duration providerTimeout,
+            Duration reservationSweepInterval,
+            Duration idempotencyPurgeInterval) {
     }
 
     public record Payment(
+            String provider,
             String webhookSecret,
+            Duration reconciliationInterval,
             Simulator simulator) {
 
         public record Simulator(String declineSuffix, String ambiguousSuffix) {

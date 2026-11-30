@@ -41,7 +41,7 @@ public final class InventoryPersistenceAdapter implements InventoryRepository {
 
     @Override
     public List<InventoryItem> findByProductIdsForUpdate(Collection<ProductId> productIds) {
-        List<java.util.UUID> values = productIds.stream().map(ProductId::value).distinct().toList();
+        List<java.util.UUID> values = productIds.stream().map(id -> id.value()).distinct().toList();
         if (values.isEmpty()) {
             return List.of();
         }

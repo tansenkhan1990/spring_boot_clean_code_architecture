@@ -97,4 +97,11 @@ public class SharedConfiguration {
         return new OutboxDispatcher(outboxStore, eventPublisher, clock, properties.outbox().batchSize(),
                 properties.outbox().maxAttempts());
     }
+
+    @Bean
+    public com.example.ecommerce.shared.application.PurgeRetentionRecords purgeRetentionRecords(
+            IdempotencyStore idempotencyStore, InboxStore inboxStore, Clock clock, AppProperties properties) {
+        return new com.example.ecommerce.shared.application.PurgeRetentionRecords(idempotencyStore, inboxStore,
+                clock, properties.checkout().idempotencyTtl(), properties.messaging().inboxRetention());
+    }
 }

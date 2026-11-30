@@ -54,8 +54,10 @@ public final class OutboxDispatcher {
             } catch (RuntimeException e) {
                 log.warn("outbox.dispatch.failed id={} type={} error={}", record.id(), record.eventType(),
                         e.getMessage());
-                outbox.markFailed(record.id(), now.plus(OutboxStoreAdapter.backoff(1)), e.getMessage(),
-                        maxAttempts);
+                // Back off by the number of attempts already made, not by a constant: otherwise a
+                // permanently failing event is retried at full speed until it goes DEAD.
+                outbox.markFailed(record.id(), now.plus(OutboxStoreAdapter.backoffForAttempt(record.attemptCount())),
+                        e.getMessage(), maxAttempts);
             }
         }
         outbox.markPublished(published, clock.now());

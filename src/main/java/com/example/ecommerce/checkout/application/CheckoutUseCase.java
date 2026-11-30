@@ -19,7 +19,6 @@ import com.example.ecommerce.shared.application.port.IdGenerator;
 import com.example.ecommerce.shared.application.port.IdempotencyStore;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
-import com.example.ecommerce.shared.domain.Currency;
 import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.Money;
 import com.example.ecommerce.shared.domain.id.CustomerId;
@@ -32,9 +31,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 

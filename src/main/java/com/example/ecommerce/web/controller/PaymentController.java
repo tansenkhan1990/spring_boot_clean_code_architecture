@@ -1,9 +1,9 @@
 package com.example.ecommerce.web.controller;
 
 import com.example.ecommerce.checkout.application.HandlePaymentWebhook;
+import com.example.ecommerce.checkout.application.ReconcilePayments;
 import com.example.ecommerce.payment.api.PaymentView;
 import com.example.ecommerce.payment.api.PaymentWebhookVerifier;
-import com.example.ecommerce.payment.application.usecase.ConfirmPayment;
 import com.example.ecommerce.payment.application.usecase.GetPayment;
 import com.example.ecommerce.shared.application.UseCaseResult;
 import com.example.ecommerce.web.dto.PaymentResponse;
@@ -34,13 +34,13 @@ import java.util.UUID;
 public class PaymentController {
 
     private final GetPayment getPayment;
-    private final ConfirmPayment confirmPayment;
+    private final ReconcilePayments reconcilePayments;
     private final HandlePaymentWebhook handlePaymentWebhook;
 
-    public PaymentController(GetPayment getPayment, ConfirmPayment confirmPayment,
+    public PaymentController(GetPayment getPayment, ReconcilePayments reconcilePayments,
                              HandlePaymentWebhook handlePaymentWebhook) {
         this.getPayment = getPayment;
-        this.confirmPayment = confirmPayment;
+        this.reconcilePayments = reconcilePayments;
         this.handlePaymentWebhook = handlePaymentWebhook;
     }
 
@@ -58,12 +58,12 @@ public class PaymentController {
 
     /**
      * Manual confirmation for simulator flows: asks the provider for the authoritative status and
-     * applies it. It never assumes success.
+     * applies it across the payment, order, stock and cart. It never assumes success.
      */
     @PostMapping("/{paymentId}/confirm")
     public ResponseEntity<?> confirm(@PathVariable UUID paymentId, Authentication authentication,
                                      HttpServletRequest servletRequest) {
-        return switch (confirmPayment.execute(paymentId, AuthenticatedCustomer.customerId(authentication),
+        return switch (reconcilePayments.executeFor(paymentId, AuthenticatedCustomer.customerId(authentication),
                 AuthenticatedCustomer.isAdmin(authentication))) {
             case UseCaseResult.Success<PaymentView> success -> {
                 PaymentView payment = success.value();
@@ -90,7 +90,7 @@ public class PaymentController {
         PaymentWebhookVerifier.WebhookHeaders headers =
                 new PaymentWebhookVerifier.WebhookHeaders(eventId, reference, outcome, timestamp);
         return switch (handlePaymentWebhook.execute(provider, rawBody, signature, headers)) {
-            case UseCaseResult.Success<Void> ignored -> ResponseEntity.ok().build();
+            case UseCaseResult.Success<Void> _ -> ResponseEntity.ok().build();
             case UseCaseResult.Failure<?> failure ->
                     ApiExceptionHandler.fromFailure(failure, servletRequest.getRequestURI());
         };

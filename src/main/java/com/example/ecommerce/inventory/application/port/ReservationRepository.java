@@ -3,7 +3,6 @@ package com.example.ecommerce.inventory.application.port;
 import com.example.ecommerce.inventory.domain.StockReservation;
 
 import java.time.Instant;
-import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;

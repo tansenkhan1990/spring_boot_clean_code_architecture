@@ -2,6 +2,7 @@ package com.example.ecommerce.bootstrap;
 
 import com.example.ecommerce.checkout.application.ReconcilePayments;
 import com.example.ecommerce.inventory.application.ReleaseExpiredReservations;
+import com.example.ecommerce.shared.application.PurgeRetentionRecords;
 import com.example.ecommerce.shared.infrastructure.messaging.OutboxDispatcher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,13 +27,16 @@ public class ScheduledWorkers {
     private final OutboxDispatcher outboxDispatcher;
     private final ReleaseExpiredReservations releaseExpiredReservations;
     private final ReconcilePayments reconcilePayments;
+    private final PurgeRetentionRecords purgeRetentionRecords;
 
     public ScheduledWorkers(OutboxDispatcher outboxDispatcher,
                             ReleaseExpiredReservations releaseExpiredReservations,
-                            ReconcilePayments reconcilePayments) {
+                            ReconcilePayments reconcilePayments,
+                            PurgeRetentionRecords purgeRetentionRecords) {
         this.outboxDispatcher = outboxDispatcher;
         this.releaseExpiredReservations = releaseExpiredReservations;
         this.reconcilePayments = reconcilePayments;
+        this.purgeRetentionRecords = purgeRetentionRecords;
     }
 
     @Scheduled(fixedDelayString = "${app.outbox.poll-interval:PT0.5S}")
@@ -68,6 +72,18 @@ public class ScheduledWorkers {
             }
         } catch (RuntimeException e) {
             log.error("payments.reconciliation.failed", e);
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${app.checkout.idempotency-purge-interval:PT1H}")
+    public void purgeRetentionRecords() {
+        try {
+            int deleted = purgeRetentionRecords.execute();
+            if (deleted > 0) {
+                log.info("retention.purged deleted={}", deleted);
+            }
+        } catch (RuntimeException e) {
+            log.error("retention.purge.failed", e);
         }
     }
 }

@@ -25,8 +25,19 @@ public interface PaymentGateway {
         record Declined(String declineCode) implements AuthorizationResult {
         }
 
-        /** Timeout, 5xx after retries, or an unreadable response: the outcome is unknown. */
-        record Ambiguous(String reason) implements AuthorizationResult {
+        /**
+         * Timeout, 5xx after retries, or an unreadable response: the outcome is unknown.
+         *
+         * <p>{@code providerReference} is the reference the provider assigned before the call
+         * became ambiguous, when it is known. It must be recorded: reconciliation can only ask the
+         * provider about a payment it can name, so an ambiguous outcome without a reference is
+         * unresolvable and the money state can never be settled.</p>
+         */
+        record Ambiguous(String reason, String providerReference) implements AuthorizationResult {
+
+            public Ambiguous(String reason) {
+                this(reason, null);
+            }
         }
 
         record ProviderError(String reason) implements AuthorizationResult {

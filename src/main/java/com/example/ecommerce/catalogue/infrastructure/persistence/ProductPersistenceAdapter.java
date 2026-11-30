@@ -63,7 +63,7 @@ public final class ProductPersistenceAdapter implements ProductRepository {
 
     @Override
     public List<Product> findByIds(Collection<ProductId> ids) {
-        List<java.util.UUID> values = ids.stream().map(ProductId::value).distinct().toList();
+        List<java.util.UUID> values = ids.stream().map(id -> id.value()).distinct().toList();
         if (values.isEmpty()) {
             return List.of();
         }

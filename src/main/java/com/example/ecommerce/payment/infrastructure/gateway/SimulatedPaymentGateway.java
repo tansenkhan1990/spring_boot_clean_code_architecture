@@ -29,7 +29,9 @@ public final class SimulatedPaymentGateway implements PaymentGateway {
     public AuthorizationResult authorize(AuthorizationRequest request) {
         String minorUnits = minorUnits(request.amount());
         if (minorUnits.endsWith(ambiguousSuffix)) {
-            return new AuthorizationResult.Ambiguous("simulated provider timeout");
+            // A real provider assigns a reference before the response is lost, so the reference is
+            // returned here too: reconciliation needs it to ask about the payment.
+            return new AuthorizationResult.Ambiguous("simulated provider timeout", referenceFor(request.paymentId()));
         }
         if (minorUnits.endsWith(declineSuffix)) {
             return new AuthorizationResult.Declined("SIMULATED_DECLINE");

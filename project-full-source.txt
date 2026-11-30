@@ -229,7 +229,6 @@ SECTION 1 - DIRECTORY TREE
     │   │               │   │   │   ├── PaymentGateway.java
     │   │               │   │   │   └── PaymentRepository.java
     │   │               │   │   └── usecase
-    │   │               │   │       ├── ConfirmPayment.java
     │   │               │   │       └── GetPayment.java
     │   │               │   ├── domain
     │   │               │   │   ├── AttemptOutcome.java
@@ -243,6 +242,7 @@ SECTION 1 - DIRECTORY TREE
     │   │               │   └── infrastructure
     │   │               │       ├── gateway
     │   │               │       │   ├── HmacPaymentWebhookVerifier.java
+    │   │               │       │   ├── ResilientPaymentGateway.java
     │   │               │       │   └── SimulatedPaymentGateway.java
     │   │               │       └── persistence
     │   │               │           ├── PaymentAttemptJpaEntity.java
@@ -254,6 +254,7 @@ SECTION 1 - DIRECTORY TREE
     │   │               │   │   ├── JsonText.java
     │   │               │   │   ├── PageResult.java
     │   │               │   │   ├── PersistenceConflictException.java
+    │   │               │   │   ├── PurgeRetentionRecords.java
     │   │               │   │   ├── UseCaseResult.java
     │   │               │   │   └── port
     │   │               │   │       ├── Clock.java
@@ -370,10 +371,13 @@ SECTION 1 - DIRECTORY TREE
                         │   └── domain
                         │       └── CategoryTest.java
                         └── payment
-                            └── domain
-                                └── PaymentTest.java
+                            ├── domain
+                            │   └── PaymentTest.java
+                            └── infrastructure
+                                └── gateway
+                                    └── ResilientPaymentGatewayTest.java
 
-Total files: 259
+Total files: 261
 
 SECTION 2 - FILE CONTENTS
 ================================================================================
@@ -781,6 +785,13 @@ FILE: pom.xml
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- Generates metadata for the `app.*` properties bound by AppProperties, so the IDE
+             resolves them instead of reporting "Unknown property 'app'". -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-configuration-processor</artifactId>
+            <optional>true</optional>
+        </dependency>
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-registry-prometheus</artifactId>
@@ -852,6 +863,13 @@ FILE: pom.xml
                             <groupId>org.projectlombok</groupId>
                             <artifactId>lombok</artifactId>
                             <version>${lombok.version}</version>
+                        </path>
+                        <!-- Declaring annotationProcessorPaths disables classpath processor discovery,
+                             so the configuration processor must be listed here explicitly. -->
+                        <path>
+                            <groupId>org.springframework.boot</groupId>
+                            <artifactId>spring-boot-configuration-processor</artifactId>
+                            <version>${project.parent.version}</version>
                         </path>
                     </annotationProcessorPaths>
                 </configuration>
@@ -2775,7 +2793,15 @@ key is used instead — a deliberate correction, recorded in ADR-018.
 ### D3. Retention and growth
 
 Inbox rows are retained 30 days (longer than the 7-day topic retention, so no redelivery can escape
-dedupe) and purged in batches of 10 000 by a scheduled worker. Row growth is bounded by event volume.
+dedupe) and purged in batches of 1 000 by a scheduled worker. Row growth is bounded by event volume.
+
+Idempotency records are retained for the published `Idempotency-Key` window (7 days, see the API
+contract) and purged by the same worker. Without that purge the table grows without bound: every
+checkout leaves a row that is never read again once the client's retry window has passed.
+
+Both purges are implemented in `PurgeRetentionRecords` and driven by `ScheduledWorkers`; each table
+is deleted in a bounded batch so the statement never holds a long lock. The retention periods are
+`app.checkout.idempotency-ttl` and `app.messaging.inbox-retention`.
 
 ### D4. Failure handling
 
@@ -2865,13 +2891,21 @@ POST /checkout  (Idempotency-Key: K, fingerprint F)
   ├─ COMMIT
   ├─ provider.authorize(paymentId, amount, currency)  ← OUTSIDE any transaction, 5 s timeout,
   │                                                     Resilience4j circuit breaker
+  │                                                     (ResilientPaymentGateway decorator)
   └─ TX2  approved  → payment.succeed(ref), order.markPaid, reservation.commit, outbox → 201 PAID
           declined  → payment.decline(code), order.cancel("PAYMENT_DECLINED"),
                       reservation.release, cart.reactivate, outbox           → 402
-          ambiguous → payment.requireReconciliation(reason), outbox             → 202
+          ambiguous → payment.requireReconciliation(reason) + record the provider reference
+                      (without it reconciliation can never resolve the payment), outbox → 202
           update idempotency stored response to the final status/body
           COMMIT
 ```
+
+The timeout and circuit breaker are applied by `ResilientPaymentGateway`, a decorator around the
+provider implementation, so the policy is identical for every provider and the provider itself stays
+free of resilience concerns. A timeout or an open circuit is reported as `Ambiguous`, never as a
+decline: a decline triggers compensation that releases stock and cancels an order that may already
+be paid for.
 
 Why the provisional `COMPLETED` in TX1: it guarantees that a crash before TX2 still leaves exactly one
 order and one payment for the key, and a replay returns "order pending" rather than creating a second
@@ -3413,18 +3447,23 @@ public record AppProperties(
 
     public record Messaging(
             String type,
-            String topicPrefix) {
+            String topicPrefix,
+            Duration inboxRetention) {
     }
 
     public record Checkout(
             Duration reservationTtl,
             Duration idempotencyTtl,
             Duration claimTtl,
-            Duration providerTimeout) {
+            Duration providerTimeout,
+            Duration reservationSweepInterval,
+            Duration idempotencyPurgeInterval) {
     }
 
     public record Payment(
+            String provider,
             String webhookSecret,
+            Duration reconciliationInterval,
             Simulator simulator) {
 
         public record Simulator(String declineSuffix, String ambiguousSuffix) {
@@ -3650,6 +3689,7 @@ import com.example.ecommerce.payment.application.PaymentOperationsService;
 import com.example.ecommerce.payment.application.port.PaymentGateway;
 import com.example.ecommerce.payment.application.port.PaymentRepository;
 import com.example.ecommerce.payment.application.usecase.GetPayment;
+import com.example.ecommerce.payment.infrastructure.gateway.ResilientPaymentGateway;
 import com.example.ecommerce.payment.infrastructure.gateway.SimulatedPaymentGateway;
 import com.example.ecommerce.payment.infrastructure.persistence.PaymentJpaRepository;
 import com.example.ecommerce.payment.infrastructure.persistence.PaymentPersistenceAdapter;
@@ -3690,10 +3730,10 @@ public class CommerceConfiguration {
     @Bean
     public StockServiceUseCase stockServiceUseCase(InventoryRepository inventoryRepository,
                                                    ReservationRepository reservationRepository,
-                                                   UnitOfWork unitOfWork, IdGenerator idGenerator, Clock clock,
+                                                   UnitOfWork unitOfWork, IdGenerator idGenerator,
                                                    AppProperties properties) {
         return new StockServiceUseCase(inventoryRepository, reservationRepository, unitOfWork, idGenerator,
-                clock, properties.checkout().reservationTtl());
+                properties.checkout().reservationTtl());
     }
 
     @Bean
@@ -3737,31 +3777,25 @@ public class CommerceConfiguration {
 
     @Bean
     public PaymentGateway paymentGateway(AppProperties properties) {
-        return new SimulatedPaymentGateway(properties.payment().simulator().declineSuffix(),
+        PaymentGateway simulator = new SimulatedPaymentGateway(properties.payment().simulator().declineSuffix(),
                 properties.payment().simulator().ambiguousSuffix());
+        // The timeout and circuit breaker are applied here, not inside the provider, so the policy
+        // is identical for every provider implementation.
+        return ResilientPaymentGateway.around(simulator, properties.checkout().providerTimeout());
     }
 
     @Bean
     public PaymentOperationsService paymentOperationsService(PaymentRepository paymentRepository,
                                                              PaymentGateway paymentGateway,
                                                              UnitOfWork unitOfWork, IdGenerator idGenerator,
-                                                             Clock clock,
-                                                             @org.springframework.beans.factory.annotation.Value("${app.payment.provider:simulator}") String providerName) {
-        return new PaymentOperationsService(paymentRepository, paymentGateway, unitOfWork, idGenerator, clock,
-                providerName);
+                                                             AppProperties properties) {
+        return new PaymentOperationsService(paymentRepository, paymentGateway, unitOfWork, idGenerator,
+                properties.payment().provider());
     }
 
     @Bean
     public GetPayment getPayment(PaymentRepository paymentRepository, UnitOfWork unitOfWork) {
         return new GetPayment(paymentRepository, unitOfWork);
-    }
-
-    @Bean
-    public com.example.ecommerce.payment.application.usecase.ConfirmPayment confirmPayment(
-            PaymentRepository paymentRepository, PaymentOperationsService paymentOperationsService,
-            UnitOfWork unitOfWork, Clock clock) {
-        return new com.example.ecommerce.payment.application.usecase.ConfirmPayment(paymentRepository,
-                paymentOperationsService, unitOfWork, clock);
     }
 }
 
@@ -3838,9 +3872,9 @@ public class IdentityConfiguration {
 
     @Bean
     public RefreshTokenService refreshTokenService(RefreshTokenRepository refreshTokenRepository,
-                                                   IdGenerator idGenerator, Clock clock,
+                                                   IdGenerator idGenerator,
                                                    AppProperties properties) {
-        return new RotatingRefreshTokenService(refreshTokenRepository, idGenerator, clock,
+        return new RotatingRefreshTokenService(refreshTokenRepository, idGenerator,
                 properties.jwt().refreshTokenTtl());
     }
 
@@ -3885,6 +3919,7 @@ package com.example.ecommerce.bootstrap;
 
 import com.example.ecommerce.checkout.application.ReconcilePayments;
 import com.example.ecommerce.inventory.application.ReleaseExpiredReservations;
+import com.example.ecommerce.shared.application.PurgeRetentionRecords;
 import com.example.ecommerce.shared.infrastructure.messaging.OutboxDispatcher;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -3909,13 +3944,16 @@ public class ScheduledWorkers {
     private final OutboxDispatcher outboxDispatcher;
     private final ReleaseExpiredReservations releaseExpiredReservations;
     private final ReconcilePayments reconcilePayments;
+    private final PurgeRetentionRecords purgeRetentionRecords;
 
     public ScheduledWorkers(OutboxDispatcher outboxDispatcher,
                             ReleaseExpiredReservations releaseExpiredReservations,
-                            ReconcilePayments reconcilePayments) {
+                            ReconcilePayments reconcilePayments,
+                            PurgeRetentionRecords purgeRetentionRecords) {
         this.outboxDispatcher = outboxDispatcher;
         this.releaseExpiredReservations = releaseExpiredReservations;
         this.reconcilePayments = reconcilePayments;
+        this.purgeRetentionRecords = purgeRetentionRecords;
     }
 
     @Scheduled(fixedDelayString = "${app.outbox.poll-interval:PT0.5S}")
@@ -3951,6 +3989,18 @@ public class ScheduledWorkers {
             }
         } catch (RuntimeException e) {
             log.error("payments.reconciliation.failed", e);
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${app.checkout.idempotency-purge-interval:PT1H}")
+    public void purgeRetentionRecords() {
+        try {
+            int deleted = purgeRetentionRecords.execute();
+            if (deleted > 0) {
+                log.info("retention.purged deleted={}", deleted);
+            }
+        } catch (RuntimeException e) {
+            log.error("retention.purge.failed", e);
         }
     }
 }
@@ -4056,6 +4106,13 @@ public class SharedConfiguration {
                                              AppProperties properties) {
         return new OutboxDispatcher(outboxStore, eventPublisher, clock, properties.outbox().batchSize(),
                 properties.outbox().maxAttempts());
+    }
+
+    @Bean
+    public com.example.ecommerce.shared.application.PurgeRetentionRecords purgeRetentionRecords(
+            IdempotencyStore idempotencyStore, InboxStore inboxStore, Clock clock, AppProperties properties) {
+        return new com.example.ecommerce.shared.application.PurgeRetentionRecords(idempotencyStore, inboxStore,
+                clock, properties.checkout().idempotencyTtl(), properties.messaging().inboxRetention());
     }
 }
 
@@ -4612,7 +4669,7 @@ public final class ShoppingCart extends AggregateRoot {
     }
 
     public int itemCount() {
-        return items.stream().mapToInt(CartItem::quantity).sum();
+        return items.stream().mapToInt(item -> item.quantity()).sum();
     }
 
     public Optional<CartItem> item(CartItemId itemId) {
@@ -5463,7 +5520,6 @@ import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.id.CategoryId;
 
 import java.time.Instant;
-import java.util.Objects;
 
 public final class Category extends AggregateRoot {
 
@@ -6119,7 +6175,7 @@ public final class ProductPersistenceAdapter implements ProductRepository {
 
     @Override
     public List<Product> findByIds(Collection<ProductId> ids) {
-        List<java.util.UUID> values = ids.stream().map(ProductId::value).distinct().toList();
+        List<java.util.UUID> values = ids.stream().map(id -> id.value()).distinct().toList();
         if (values.isEmpty()) {
             return List.of();
         }
@@ -6283,7 +6339,6 @@ import com.example.ecommerce.shared.application.port.IdGenerator;
 import com.example.ecommerce.shared.application.port.IdempotencyStore;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
-import com.example.ecommerce.shared.domain.Currency;
 import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.Money;
 import com.example.ecommerce.shared.domain.id.CustomerId;
@@ -6296,9 +6351,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import java.util.regex.Pattern;
 
@@ -6509,7 +6562,6 @@ import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.InboxStore;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
-import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.id.CustomerId;
 
 import java.time.Instant;
@@ -6604,14 +6656,17 @@ import com.example.ecommerce.inventory.api.StockService;
 import com.example.ecommerce.order.api.OrderLifecycle;
 import com.example.ecommerce.payment.api.PaymentOperations;
 import com.example.ecommerce.payment.api.PaymentView;
+import com.example.ecommerce.shared.application.UseCaseResult;
 import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
+import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.id.CustomerId;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 /**
  * Resolves payments whose provider outcome was ambiguous. It never assumes failure: only a
@@ -6649,6 +6704,28 @@ public final class ReconcilePayments {
             }
         }
         return resolved;
+    }
+
+    /**
+     * Reconciles a single payment on demand, for the manual-confirmation endpoint.
+     *
+     * <p>This lives here rather than in the payment module because applying an outcome is a
+     * cross-module effect: the payment, the order, the stock reservation and the cart must all move
+     * together. Confirming only the payment would leave an order stuck in {@code PENDING_PAYMENT}
+     * with stock reserved forever.</p>
+     */
+    public UseCaseResult<PaymentView> executeFor(UUID paymentId, CustomerId requester, boolean admin) {
+        try {
+            PaymentView payment = payments.require(paymentId);
+            if (!admin && !payment.customerId().equals(requester.value())) {
+                throw new BusinessRuleViolation(ErrorCode.ACCESS_DENIED, "payment belongs to another customer");
+            }
+            Instant now = clock.now();
+            reconcileOne(payment, now);
+            return UseCaseResult.ok(payments.require(paymentId));
+        } catch (BusinessRuleViolation e) {
+            return UseCaseResult.fail(e.code(), e.detail());
+        }
     }
 
     private boolean reconcileOne(PaymentView payment, Instant now) {
@@ -7444,11 +7521,11 @@ public final class RefreshAccessToken {
                 yield UseCaseResult.ok(new IssuedTokens(access.token(), rotated.token().rawToken(),
                         access.expiresInSeconds(now), rotated.token().expiresInSeconds()));
             }
-            case RefreshTokenService.RotationOutcome.Reused ignored ->
+            case RefreshTokenService.RotationOutcome.Reused _ ->
                     UseCaseResult.fail(ErrorCode.REFRESH_TOKEN_REUSED, "refresh token reuse detected; sessions revoked");
-            case RefreshTokenService.RotationOutcome.Expired ignored ->
+            case RefreshTokenService.RotationOutcome.Expired _ ->
                     UseCaseResult.fail(ErrorCode.INVALID_REFRESH_TOKEN, "refresh token expired");
-            case RefreshTokenService.RotationOutcome.Unknown ignored ->
+            case RefreshTokenService.RotationOutcome.Unknown _ ->
                     UseCaseResult.fail(ErrorCode.INVALID_REFRESH_TOKEN, "refresh token is not valid");
         };
     }
@@ -8165,7 +8242,7 @@ public final class JwtTokenService implements TokenService {
                 .issuedAt(now)
                 .expiresAt(expiresAt)
                 .claim("customerId", customerId.value().toString())
-                .claim("roles", roles.stream().map(Enum::name).sorted().toList())
+                .claim("roles", roles.stream().map(role -> role.name()).sorted().toList())
                 .build();
         String token = encoder.encode(JwtEncoderParameters.from(claims)).getTokenValue();
         return new IssuedAccessToken(token, expiresAt);
@@ -8180,7 +8257,6 @@ package com.example.ecommerce.identity.infrastructure.security;
 import com.example.ecommerce.identity.application.port.RefreshTokenRepository;
 import com.example.ecommerce.identity.application.port.RefreshTokenService;
 import com.example.ecommerce.identity.domain.RefreshToken;
-import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.IdGenerator;
 import com.example.ecommerce.shared.domain.id.AccountId;
 
@@ -8209,15 +8285,13 @@ public final class RotatingRefreshTokenService implements RefreshTokenService {
 
     private final RefreshTokenRepository repository;
     private final IdGenerator idGenerator;
-    private final Clock clock;
     private final Duration refreshTokenTtl;
     private final SecureRandom random = new SecureRandom();
 
-    public RotatingRefreshTokenService(RefreshTokenRepository repository, IdGenerator idGenerator, Clock clock,
+    public RotatingRefreshTokenService(RefreshTokenRepository repository, IdGenerator idGenerator,
                                        Duration refreshTokenTtl) {
         this.repository = Objects.requireNonNull(repository, "repository");
         this.idGenerator = Objects.requireNonNull(idGenerator, "idGenerator");
-        this.clock = Objects.requireNonNull(clock, "clock");
         this.refreshTokenTtl = Objects.requireNonNull(refreshTokenTtl, "refreshTokenTtl");
     }
 
@@ -8416,7 +8490,7 @@ public final class ReleaseExpiredReservations {
             }
             Map<ProductId, InventoryItem> items = new LinkedHashMap<>();
             for (InventoryItem item : inventory.findByProductIdsForUpdate(
-                    expired.stream().map(StockReservation::productId).distinct().toList())) {
+                    expired.stream().map(reservation -> reservation.productId()).distinct().toList())) {
                 items.put(item.productId(), item);
             }
             int released = 0;
@@ -8447,7 +8521,6 @@ import com.example.ecommerce.inventory.application.port.InventoryRepository;
 import com.example.ecommerce.inventory.application.port.ReservationRepository;
 import com.example.ecommerce.inventory.domain.InventoryItem;
 import com.example.ecommerce.inventory.domain.StockReservation;
-import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.IdGenerator;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
@@ -8476,17 +8549,14 @@ public final class StockServiceUseCase implements StockService {
     private final ReservationRepository reservations;
     private final UnitOfWork unitOfWork;
     private final IdGenerator idGenerator;
-    private final Clock clock;
     private final Duration reservationTtl;
 
     public StockServiceUseCase(InventoryRepository inventory, ReservationRepository reservations,
-                               UnitOfWork unitOfWork, IdGenerator idGenerator, Clock clock,
-                               Duration reservationTtl) {
+                               UnitOfWork unitOfWork, IdGenerator idGenerator, Duration reservationTtl) {
         this.inventory = inventory;
         this.reservations = reservations;
         this.unitOfWork = unitOfWork;
         this.idGenerator = idGenerator;
-        this.clock = clock;
         this.reservationTtl = reservationTtl;
     }
 
@@ -8540,7 +8610,7 @@ public final class StockServiceUseCase implements StockService {
     @Override
     public int available(ProductId productId) {
         return unitOfWork.inReadOnlyTransaction(() -> inventory.findByProductId(productId)
-                .map(InventoryItem::available)
+                .map(item -> item.available())
                 .orElseThrow(() -> new BusinessRuleViolation(ErrorCode.INVENTORY_NOT_FOUND, "inventory not found")));
     }
 
@@ -8551,7 +8621,7 @@ public final class StockServiceUseCase implements StockService {
         if (orderReservations.isEmpty()) {
             return;
         }
-        List<ProductId> productIds = orderReservations.stream().map(StockReservation::productId).distinct().toList();
+        List<ProductId> productIds = orderReservations.stream().map(reservation -> reservation.productId()).distinct().toList();
         Map<ProductId, InventoryItem> items = new LinkedHashMap<>();
         for (InventoryItem item : lockItemsInOrder(productIds)) {
             items.put(item.productId(), item);
@@ -8589,7 +8659,7 @@ public final class StockServiceUseCase implements StockService {
             if (line.quantity() <= 0) {
                 throw new BusinessRuleViolation(ErrorCode.INVALID_QUANTITY, "reservation quantity must be positive");
             }
-            merged.merge(line.productId(), line.quantity(), Integer::sum);
+            merged.merge(line.productId(), line.quantity(), (a, b) -> a + b);
         }
         return merged;
     }
@@ -8630,7 +8700,6 @@ package com.example.ecommerce.inventory.application.port;
 import com.example.ecommerce.inventory.domain.StockReservation;
 
 import java.time.Instant;
-import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -9160,7 +9229,7 @@ public final class InventoryPersistenceAdapter implements InventoryRepository {
 
     @Override
     public List<InventoryItem> findByProductIdsForUpdate(Collection<ProductId> productIds) {
-        List<java.util.UUID> values = productIds.stream().map(ProductId::value).distinct().toList();
+        List<java.util.UUID> values = productIds.stream().map(id -> id.value()).distinct().toList();
         if (values.isEmpty()) {
             return List.of();
         }
@@ -9382,7 +9451,6 @@ FILE: src/main/java/com/example/ecommerce/order/api/OrderView.java
 package com.example.ecommerce.order.api;
 
 import com.example.ecommerce.shared.domain.Money;
-import com.example.ecommerce.shared.domain.id.ProductId;
 
 import java.time.Instant;
 import java.util.List;
@@ -9492,7 +9560,7 @@ public final class OrderLifecycleService implements OrderLifecycle {
 
     static OrderView toView(Order order) {
         return new OrderView(order.id().value(), order.customerId().value(), order.status().name(),
-                order.total(), order.paymentId().map(PaymentId::value).orElse(null), order.placedAt(),
+                order.total(), order.paymentId().map(id -> id.value()).orElse(null), order.placedAt(),
                 order.paidAt(), order.cancelledAt(), order.cancelReason(), order.version(),
                 order.items().stream()
                         .map(item -> new OrderView.Line(item.productId().value(), item.productName(),
@@ -10217,7 +10285,7 @@ public final class OrderPersistenceAdapter implements OrderRepository {
         entity.setStatus(order.status().name());
         entity.setCurrency(order.currency().name());
         entity.setTotalAmount(order.total().amount());
-        entity.setPaymentId(order.paymentId().map(PaymentId::value).orElse(null));
+        entity.setPaymentId(order.paymentId().map(id -> id.value()).orElse(null));
         entity.setPlacedAt(order.placedAt());
         entity.setPaidAt(order.paidAt());
         entity.setCancelledAt(order.cancelledAt());
@@ -10434,7 +10502,6 @@ import com.example.ecommerce.payment.application.port.PaymentGateway;
 import com.example.ecommerce.payment.application.port.PaymentRepository;
 import com.example.ecommerce.payment.domain.AttemptOutcome;
 import com.example.ecommerce.payment.domain.Payment;
-import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.IdGenerator;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
@@ -10453,16 +10520,14 @@ public final class PaymentOperationsService implements PaymentOperations {
     private final PaymentGateway gateway;
     private final UnitOfWork unitOfWork;
     private final IdGenerator idGenerator;
-    private final Clock clock;
     private final String providerName;
 
     public PaymentOperationsService(PaymentRepository payments, PaymentGateway gateway, UnitOfWork unitOfWork,
-                                    IdGenerator idGenerator, Clock clock, String providerName) {
+                                    IdGenerator idGenerator, String providerName) {
         this.payments = payments;
         this.gateway = gateway;
         this.unitOfWork = unitOfWork;
         this.idGenerator = idGenerator;
-        this.clock = clock;
         this.providerName = providerName;
     }
 
@@ -10502,8 +10567,15 @@ public final class PaymentOperationsService implements PaymentOperations {
                 case PaymentGateway.AuthorizationResult.Declined declined ->
                         locked.completeAttempt(attemptNumber, AttemptOutcome.DECLINED, null,
                                 declined.declineCode(), now);
-                case PaymentGateway.AuthorizationResult.Ambiguous ambiguous ->
-                        locked.completeAttempt(attemptNumber, AttemptOutcome.UNKNOWN, null, ambiguous.reason(), now);
+                case PaymentGateway.AuthorizationResult.Ambiguous ambiguous -> {
+                    locked.completeAttempt(attemptNumber, AttemptOutcome.UNKNOWN, ambiguous.providerReference(),
+                            ambiguous.reason(), now);
+                    // Record the reference even though the outcome is unknown: without it the
+                    // payment can never be reconciled and the money state stays unsettled forever.
+                    if (ambiguous.providerReference() != null) {
+                        locked.attachProviderReference(ambiguous.providerReference());
+                    }
+                }
                 case PaymentGateway.AuthorizationResult.ProviderError error ->
                         locked.completeAttempt(attemptNumber, AttemptOutcome.ERROR, null, error.reason(), now);
             }
@@ -10587,7 +10659,7 @@ public final class PaymentOperationsService implements PaymentOperations {
             case PaymentGateway.ProviderStatus.Declined declined ->
                     new ReconciliationOutcome(ReconciliationOutcome.Kind.DECLINED, null,
                             declined.declineCode(), null);
-            case PaymentGateway.ProviderStatus.NotFound notFound ->
+            case PaymentGateway.ProviderStatus.NotFound _ ->
                     new ReconciliationOutcome(ReconciliationOutcome.Kind.DECLINED, null, "PROVIDER_NOT_FOUND",
                             "provider has no record of this payment");
             case PaymentGateway.ProviderStatus.Unknown unknown ->
@@ -10640,8 +10712,19 @@ public interface PaymentGateway {
         record Declined(String declineCode) implements AuthorizationResult {
         }
 
-        /** Timeout, 5xx after retries, or an unreadable response: the outcome is unknown. */
-        record Ambiguous(String reason) implements AuthorizationResult {
+        /**
+         * Timeout, 5xx after retries, or an unreadable response: the outcome is unknown.
+         *
+         * <p>{@code providerReference} is the reference the provider assigned before the call
+         * became ambiguous, when it is known. It must be recorded: reconciliation can only ask the
+         * provider about a payment it can name, so an ambiguous outcome without a reference is
+         * unresolvable and the money state can never be settled.</p>
+         */
+        record Ambiguous(String reason, String providerReference) implements AuthorizationResult {
+
+            public Ambiguous(String reason) {
+                this(reason, null);
+            }
         }
 
         record ProviderError(String reason) implements AuthorizationResult {
@@ -10690,73 +10773,6 @@ public interface PaymentRepository {
     Optional<Payment> findByOrderId(UUID orderId);
 
     List<Payment> findUnresolved(Instant updatedBefore, int limit);
-}
-
-
-FILE: src/main/java/com/example/ecommerce/payment/application/usecase/ConfirmPayment.java
---------------------------------------------------------------------------------
-package com.example.ecommerce.payment.application.usecase;
-
-import com.example.ecommerce.payment.api.PaymentOperations;
-import com.example.ecommerce.payment.api.PaymentView;
-import com.example.ecommerce.payment.application.port.PaymentRepository;
-import com.example.ecommerce.payment.domain.Payment;
-import com.example.ecommerce.shared.application.UseCaseResult;
-import com.example.ecommerce.shared.application.port.Clock;
-import com.example.ecommerce.shared.application.port.UnitOfWork;
-import com.example.ecommerce.shared.domain.BusinessRuleViolation;
-import com.example.ecommerce.shared.domain.ErrorCode;
-import com.example.ecommerce.shared.domain.id.CustomerId;
-import com.example.ecommerce.shared.domain.id.PaymentId;
-
-import java.time.Instant;
-import java.util.UUID;
-
-/**
- * Manual confirmation for simulator flows: asks the provider for the authoritative status and
- * applies it. It never assumes success, and it never moves money state on an ambiguous answer.
- *
- * <p>This lives in the application layer rather than the controller so the HTTP adapter only
- * validates, delegates and maps. The provider call happens outside any transaction; the resulting
- * transition is applied in its own transaction.</p>
- */
-public final class ConfirmPayment {
-
-    private final PaymentRepository payments;
-    private final PaymentOperations paymentOperations;
-    private final UnitOfWork unitOfWork;
-    private final Clock clock;
-
-    public ConfirmPayment(PaymentRepository payments, PaymentOperations paymentOperations, UnitOfWork unitOfWork,
-                          Clock clock) {
-        this.payments = payments;
-        this.paymentOperations = paymentOperations;
-        this.unitOfWork = unitOfWork;
-        this.clock = clock;
-    }
-
-    public UseCaseResult<PaymentView> execute(UUID paymentId, CustomerId requester, boolean admin) {
-        try {
-            Payment payment = unitOfWork.inReadOnlyTransaction(() -> payments.findById(new PaymentId(paymentId))
-                    .orElseThrow(() -> new BusinessRuleViolation(ErrorCode.PAYMENT_NOT_FOUND, "payment not found")));
-            if (!admin && !payment.customerId().equals(requester)) {
-                throw new BusinessRuleViolation(ErrorCode.ACCESS_DENIED, "payment belongs to another customer");
-            }
-
-            Instant now = clock.now();
-            PaymentOperations.ReconciliationOutcome outcome = paymentOperations.reconcile(paymentId, now);
-            switch (outcome.kind()) {
-                case APPROVED -> paymentOperations.confirmApproved(paymentId, outcome.providerReference(), now);
-                case DECLINED -> paymentOperations.confirmDeclined(paymentId, outcome.declineCode(), now);
-                case UNKNOWN -> {
-                    // Nothing authoritative to apply; the caller answers 202 and reconciliation retries.
-                }
-            }
-            return UseCaseResult.ok(paymentOperations.require(paymentId));
-        } catch (BusinessRuleViolation e) {
-            return UseCaseResult.fail(e.code(), e.detail());
-        }
-    }
 }
 
 
@@ -11231,6 +11247,110 @@ public final class HmacPaymentWebhookVerifier implements PaymentWebhookVerifier 
 }
 
 
+FILE: src/main/java/com/example/ecommerce/payment/infrastructure/gateway/ResilientPaymentGateway.java
+--------------------------------------------------------------------------------
+package com.example.ecommerce.payment.infrastructure.gateway;
+
+import com.example.ecommerce.payment.application.port.PaymentGateway;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
+import io.github.resilience4j.timelimiter.TimeLimiter;
+import io.github.resilience4j.timelimiter.TimeLimiterConfig;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.time.Duration;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+/**
+ * Applies the resilience policy the architecture requires around any payment provider: a hard
+ * timeout on the call and a circuit breaker that stops hammering a provider that is failing.
+ *
+ * <p>This is a decorator, so the policy is testable and the provider implementation stays free of
+ * resilience concerns. A timeout or an open circuit is reported as {@code Ambiguous}, never as a
+ * decline: the charge may or may not have happened, and only reconciliation may decide.</p>
+ */
+public final class ResilientPaymentGateway implements PaymentGateway {
+
+    private static final Logger log = LoggerFactory.getLogger(ResilientPaymentGateway.class);
+
+    private final PaymentGateway delegate;
+    private final TimeLimiter timeLimiter;
+    private final CircuitBreaker circuitBreaker;
+    private final ExecutorService executor;
+
+    public ResilientPaymentGateway(PaymentGateway delegate, Duration timeout) {
+        this.delegate = delegate;
+        this.timeLimiter = TimeLimiter.of(TimeLimiterConfig.custom()
+                .timeoutDuration(timeout)
+                .cancelRunningFuture(true)
+                .build());
+        this.circuitBreaker = CircuitBreaker.of("payment-provider", CircuitBreakerConfig.custom()
+                .slidingWindowSize(20)
+                .minimumNumberOfCalls(10)
+                .failureRateThreshold(50f)
+                .waitDurationInOpenState(Duration.ofSeconds(30))
+                .permittedNumberOfCallsInHalfOpenState(3)
+                .build());
+        this.executor = Executors.newVirtualThreadPerTaskExecutor();
+    }
+
+    @Override
+    public AuthorizationResult authorize(AuthorizationRequest request) {
+        if (!circuitBreaker.tryAcquirePermission()) {
+            log.warn("payment.provider.circuit_open paymentId={}", request.paymentId());
+            return new AuthorizationResult.Ambiguous("payment provider circuit is open");
+        }
+        long startedAt = System.nanoTime();
+        try {
+            AuthorizationResult result = timeLimiter.executeFutureSupplier(
+                    () -> executor.submit(() -> delegate.authorize(request)));
+            circuitBreaker.onSuccess(System.nanoTime() - startedAt, TimeUnit.NANOSECONDS);
+            return result;
+        } catch (TimeoutException e) {
+            circuitBreaker.onError(System.nanoTime() - startedAt, TimeUnit.NANOSECONDS, e);
+            return new AuthorizationResult.Ambiguous("payment provider timed out");
+        } catch (ExecutionException e) {
+            circuitBreaker.onError(System.nanoTime() - startedAt, TimeUnit.NANOSECONDS, e.getCause());
+            return new AuthorizationResult.ProviderError("payment provider call failed");
+        } catch (Exception e) {
+            circuitBreaker.onError(System.nanoTime() - startedAt, TimeUnit.NANOSECONDS, e);
+            return new AuthorizationResult.ProviderError("payment provider call failed");
+        }
+    }
+
+    @Override
+    public ProviderStatus fetchStatus(String providerReference) {
+        // Reconciliation is a background read: it must not be blocked by the breaker that protects
+        // the money-moving path, and a failure there is already handled as UNKNOWN by the caller.
+        try {
+            return timeLimiter.executeFutureSupplier(
+                    () -> executor.submit(() -> delegate.fetchStatus(providerReference)));
+        } catch (Exception e) {
+            return new ProviderStatus.Unknown("provider status lookup failed");
+        }
+    }
+
+    /** Visible for tests and for a graceful shutdown hook. */
+    public CircuitBreaker circuitBreaker() {
+        return circuitBreaker;
+    }
+
+    public void close() {
+        executor.shutdownNow();
+    }
+
+    /** Convenience for wiring: the simulator is the only provider today. */
+    public static ResilientPaymentGateway around(PaymentGateway delegate, Duration timeout) {
+        return new ResilientPaymentGateway(delegate, timeout);
+    }
+}
+
+
 FILE: src/main/java/com/example/ecommerce/payment/infrastructure/gateway/SimulatedPaymentGateway.java
 --------------------------------------------------------------------------------
 package com.example.ecommerce.payment.infrastructure.gateway;
@@ -11264,7 +11384,9 @@ public final class SimulatedPaymentGateway implements PaymentGateway {
     public AuthorizationResult authorize(AuthorizationRequest request) {
         String minorUnits = minorUnits(request.amount());
         if (minorUnits.endsWith(ambiguousSuffix)) {
-            return new AuthorizationResult.Ambiguous("simulated provider timeout");
+            // A real provider assigns a reference before the response is lost, so the reference is
+            // returned here too: reconciliation needs it to ask about the payment.
+            return new AuthorizationResult.Ambiguous("simulated provider timeout", referenceFor(request.paymentId()));
         }
         if (minorUnits.endsWith(declineSuffix)) {
             return new AuthorizationResult.Declined("SIMULATED_DECLINE");
@@ -11732,6 +11854,56 @@ public class PersistenceConflictException extends RuntimeException {
 }
 
 
+FILE: src/main/java/com/example/ecommerce/shared/application/PurgeRetentionRecords.java
+--------------------------------------------------------------------------------
+package com.example.ecommerce.shared.application;
+
+import com.example.ecommerce.shared.application.port.Clock;
+import com.example.ecommerce.shared.application.port.IdempotencyStore;
+import com.example.ecommerce.shared.application.port.InboxStore;
+
+import java.time.Duration;
+import java.time.Instant;
+
+/**
+ * Deletes dedupe and idempotency records past their retention window.
+ *
+ * <p>Both tables exist to make an operation exactly-once, and both only need to outlive the window
+ * in which a duplicate can arrive: the client's retry window for idempotency keys, and the
+ * provider's retry window for webhook deliveries. Without this job they grow without bound — every
+ * checkout and every webhook leaves a row that is never read again.</p>
+ *
+ * <p>Each table is purged in a bounded batch so the delete never holds a long lock.</p>
+ */
+public final class PurgeRetentionRecords {
+
+    private static final int BATCH_LIMIT = 1000;
+
+    private final IdempotencyStore idempotency;
+    private final InboxStore inbox;
+    private final Clock clock;
+    private final Duration idempotencyRetention;
+    private final Duration inboxRetention;
+
+    public PurgeRetentionRecords(IdempotencyStore idempotency, InboxStore inbox, Clock clock,
+                                 Duration idempotencyRetention, Duration inboxRetention) {
+        this.idempotency = idempotency;
+        this.inbox = inbox;
+        this.clock = clock;
+        this.idempotencyRetention = idempotencyRetention;
+        this.inboxRetention = inboxRetention;
+    }
+
+    /** Purges one bounded batch from each table and returns the total number of rows removed. */
+    public int execute() {
+        Instant now = clock.now();
+        int idempotencyDeleted = idempotency.deleteCreatedBefore(now.minus(idempotencyRetention), BATCH_LIMIT);
+        int inboxDeleted = inbox.deleteProcessedBefore(now.minus(inboxRetention), BATCH_LIMIT);
+        return idempotencyDeleted + inboxDeleted;
+    }
+}
+
+
 FILE: src/main/java/com/example/ecommerce/shared/application/UseCaseResult.java
 --------------------------------------------------------------------------------
 package com.example.ecommerce.shared.application;
@@ -11844,6 +12016,14 @@ public interface IdempotencyStore {
      */
     void release(IdempotencyScope scope, String fingerprint);
 
+    /**
+     * Deletes records created before {@code cutoff}. Without this the table grows without bound:
+     * every checkout leaves a row that is never read again once its retention window has passed.
+     *
+     * @return the number of rows deleted
+     */
+    int deleteCreatedBefore(Instant cutoff, int limit);
+
     record IdempotencyScope(UUID customerId, String operation, String key) {
     }
 
@@ -11892,6 +12072,14 @@ import java.util.UUID;
 public interface InboxStore {
 
     boolean recordIfNew(String consumerName, UUID eventId, String eventType, Instant now);
+
+    /**
+     * Deletes dedupe records processed before {@code cutoff}. A record only needs to outlive the
+     * provider's retry window; keeping it forever grows the table without bound.
+     *
+     * @return the number of rows deleted
+     */
+    int deleteProcessedBefore(Instant cutoff, int limit);
 }
 
 
@@ -11911,7 +12099,8 @@ public record OutboxRecord(
         String topic,
         String partitionKey,
         String payload,
-        String headers) {
+        String headers,
+        int attemptCount) {
 }
 
 
@@ -12531,6 +12720,22 @@ public interface IdempotencyJpaRepository extends JpaRepository<IdempotencyRecor
     int tryInsert(@Param("id") UUID id, @Param("customerId") UUID customerId, @Param("operation") String operation,
                   @Param("key") String key, @Param("fingerprint") String fingerprint,
                   @Param("claimExpiresAt") Instant claimExpiresAt, @Param("now") Instant now);
+
+    /**
+     * Deletes a bounded batch of expired records. The limit keeps the delete short so it never holds
+     * a long lock on a large table.
+     */
+    @Modifying
+    @Query(value = """
+            delete from idempotency_records
+            where id in (
+                select id from idempotency_records
+                where created_at < :cutoff
+                order by created_at asc
+                limit :limit
+            )
+            """, nativeQuery = true)
+    int deleteCreatedBefore(@Param("cutoff") Instant cutoff, @Param("limit") int limit);
 }
 
 
@@ -12711,6 +12916,12 @@ public final class IdempotencyStoreAdapter implements IdempotencyStore {
         });
     }
 
+    @Override
+    @Transactional
+    public int deleteCreatedBefore(Instant cutoff, int limit) {
+        return repository.deleteCreatedBefore(cutoff, Math.max(1, limit));
+    }
+
     private IdempotencyRecord toView(IdempotencyRecordJpaEntity record) {
         return new IdempotencyRecord(record.getCustomerId(), record.getOperation(), record.getIdempotencyKey(),
                 record.getRequestFingerprint(), record.getStatus(),
@@ -12840,6 +13051,23 @@ public final class InboxStoreAdapter implements InboxStore {
                 .executeUpdate();
         return inserted > 0;
     }
+
+    @Override
+    @Transactional
+    public int deleteProcessedBefore(Instant cutoff, int limit) {
+        return entityManager.createNativeQuery("""
+                        delete from inbox_messages
+                        where (consumer_name, event_id) in (
+                            select consumer_name, event_id from inbox_messages
+                            where processed_at < :cutoff
+                            order by processed_at asc
+                            limit :limit
+                        )
+                        """)
+                .setParameter("cutoff", java.sql.Timestamp.from(cutoff))
+                .setParameter("limit", Math.max(1, limit))
+                .executeUpdate();
+    }
 }
 
 
@@ -12967,8 +13195,10 @@ public final class OutboxDispatcher {
             } catch (RuntimeException e) {
                 log.warn("outbox.dispatch.failed id={} type={} error={}", record.id(), record.eventType(),
                         e.getMessage());
-                outbox.markFailed(record.id(), now.plus(OutboxStoreAdapter.backoff(1)), e.getMessage(),
-                        maxAttempts);
+                // Back off by the number of attempts already made, not by a constant: otherwise a
+                // permanently failing event is retried at full speed until it goes DEAD.
+                outbox.markFailed(record.id(), now.plus(OutboxStoreAdapter.backoffForAttempt(record.attemptCount())),
+                        e.getMessage(), maxAttempts);
             }
         }
         outbox.markPublished(published, clock.now());
@@ -13162,7 +13392,8 @@ public final class OutboxStoreAdapter implements OutboxStore {
         return repository.claimPending(now, PageRequest.of(0, Math.max(1, limit))).stream()
                 .map(entity -> new OutboxRecord(entity.getId(), entity.getAggregateType(), entity.getAggregateId(),
                         entity.getEventType(), entity.getEventVersion(), entity.getTopic(),
-                        entity.getPartitionKey(), entity.getPayload(), entity.getHeaders()))
+                        entity.getPartitionKey(), entity.getPayload(), entity.getHeaders(),
+                        entity.getAttemptCount()))
                 .toList();
     }
 
@@ -13211,6 +13442,11 @@ public final class OutboxStoreAdapter implements OutboxStore {
     public static Duration backoff(int attempt) {
         long seconds = Math.min(MAX_BACKOFF.toSeconds(), (long) Math.pow(2, Math.min(attempt, 10)));
         return BASE_BACKOFF.multipliedBy(Math.max(1, seconds));
+    }
+
+    /** Backoff for the next attempt, given how many attempts have already failed. */
+    public static Duration backoffForAttempt(int attemptsAlreadyFailed) {
+        return backoff(Math.max(1, attemptsAlreadyFailed));
     }
 
     private Map<String, Object> envelope(UUID eventId, DomainEvent event) {
@@ -13437,7 +13673,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -13858,7 +14093,7 @@ public class CatalogueController {
     @PreAuthorize("hasRole('ADMIN')")
     public ResponseEntity<?> deactivateProduct(@PathVariable UUID productId, HttpServletRequest servletRequest) {
         return switch (deactivateProduct.execute(new ProductId(productId))) {
-            case UseCaseResult.Success<Void> ignored -> ResponseEntity.status(HttpStatus.NO_CONTENT).build();
+            case UseCaseResult.Success<Void> _ -> ResponseEntity.status(HttpStatus.NO_CONTENT).build();
             case UseCaseResult.Failure<?> failure ->
                     ApiExceptionHandler.fromFailure(failure, servletRequest.getRequestURI());
         };
@@ -14087,9 +14322,9 @@ FILE: src/main/java/com/example/ecommerce/web/controller/PaymentController.java
 package com.example.ecommerce.web.controller;
 
 import com.example.ecommerce.checkout.application.HandlePaymentWebhook;
+import com.example.ecommerce.checkout.application.ReconcilePayments;
 import com.example.ecommerce.payment.api.PaymentView;
 import com.example.ecommerce.payment.api.PaymentWebhookVerifier;
-import com.example.ecommerce.payment.application.usecase.ConfirmPayment;
 import com.example.ecommerce.payment.application.usecase.GetPayment;
 import com.example.ecommerce.shared.application.UseCaseResult;
 import com.example.ecommerce.web.dto.PaymentResponse;
@@ -14120,13 +14355,13 @@ import java.util.UUID;
 public class PaymentController {
 
     private final GetPayment getPayment;
-    private final ConfirmPayment confirmPayment;
+    private final ReconcilePayments reconcilePayments;
     private final HandlePaymentWebhook handlePaymentWebhook;
 
-    public PaymentController(GetPayment getPayment, ConfirmPayment confirmPayment,
+    public PaymentController(GetPayment getPayment, ReconcilePayments reconcilePayments,
                              HandlePaymentWebhook handlePaymentWebhook) {
         this.getPayment = getPayment;
-        this.confirmPayment = confirmPayment;
+        this.reconcilePayments = reconcilePayments;
         this.handlePaymentWebhook = handlePaymentWebhook;
     }
 
@@ -14144,12 +14379,12 @@ public class PaymentController {
 
     /**
      * Manual confirmation for simulator flows: asks the provider for the authoritative status and
-     * applies it. It never assumes success.
+     * applies it across the payment, order, stock and cart. It never assumes success.
      */
     @PostMapping("/{paymentId}/confirm")
     public ResponseEntity<?> confirm(@PathVariable UUID paymentId, Authentication authentication,
                                      HttpServletRequest servletRequest) {
-        return switch (confirmPayment.execute(paymentId, AuthenticatedCustomer.customerId(authentication),
+        return switch (reconcilePayments.executeFor(paymentId, AuthenticatedCustomer.customerId(authentication),
                 AuthenticatedCustomer.isAdmin(authentication))) {
             case UseCaseResult.Success<PaymentView> success -> {
                 PaymentView payment = success.value();
@@ -14176,7 +14411,7 @@ public class PaymentController {
         PaymentWebhookVerifier.WebhookHeaders headers =
                 new PaymentWebhookVerifier.WebhookHeaders(eventId, reference, outcome, timestamp);
         return switch (handlePaymentWebhook.execute(provider, rawBody, signature, headers)) {
-            case UseCaseResult.Success<Void> ignored -> ResponseEntity.ok().build();
+            case UseCaseResult.Success<Void> _ -> ResponseEntity.ok().build();
             case UseCaseResult.Failure<?> failure ->
                     ApiExceptionHandler.fromFailure(failure, servletRequest.getRequestURI());
         };
@@ -14667,13 +14902,13 @@ public final class ErrorCodeStatus {
             Map.entry(ErrorCode.CHECKOUT_IN_PROGRESS, HttpStatus.CONFLICT),
             Map.entry(ErrorCode.IDEMPOTENCY_KEY_REUSED_WITH_DIFFERENT_REQUEST, HttpStatus.CONFLICT),
 
-            Map.entry(ErrorCode.INVALID_PRICE, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.INVALID_CURRENCY, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.INVALID_QUANTITY, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.CURRENCY_MISMATCH, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.PRODUCT_NOT_PURCHASABLE, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.QUANTITY_EXCEEDS_AVAILABLE, HttpStatus.UNPROCESSABLE_ENTITY),
-            Map.entry(ErrorCode.IDEMPOTENCY_KEY_INVALID, HttpStatus.UNPROCESSABLE_ENTITY),
+            Map.entry(ErrorCode.INVALID_PRICE, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.INVALID_CURRENCY, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.INVALID_QUANTITY, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.CURRENCY_MISMATCH, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.PRODUCT_NOT_PURCHASABLE, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.QUANTITY_EXCEEDS_AVAILABLE, HttpStatus.UNPROCESSABLE_CONTENT),
+            Map.entry(ErrorCode.IDEMPOTENCY_KEY_INVALID, HttpStatus.UNPROCESSABLE_CONTENT),
 
             Map.entry(ErrorCode.PAYMENT_DECLINED, HttpStatus.PAYMENT_REQUIRED),
             Map.entry(ErrorCode.PAYMENT_PENDING, HttpStatus.ACCEPTED),
@@ -14683,7 +14918,7 @@ public final class ErrorCodeStatus {
     }
 
     public static HttpStatus of(ErrorCode code) {
-        return STATUSES.getOrDefault(code, HttpStatus.UNPROCESSABLE_ENTITY);
+        return STATUSES.getOrDefault(code, HttpStatus.UNPROCESSABLE_CONTENT);
     }
 }
 
@@ -15072,13 +15307,18 @@ spring:
   flyway:
     enabled: true
     clean-disabled: true
+  # Error response shaping moved from `server.error.*` to `spring.web.error.*` in Spring Boot 4.
+  web:
+    error:
+      include-stacktrace: never
+      include-message: never
+      include-exception: false
 
 server:
-  error:
-    include-stacktrace: never
-    include-message: never
-    include-exception: false
-  forward-headers-strategy: framework
+  request:
+    header:
+      forwarded:
+        strategy: framework
 
 # API documentation is a development aid; it must not be exposed in production.
 springdoc:
@@ -15107,9 +15347,9 @@ app:
 logging:
   level:
     root: INFO
-    com.example.ecommerce: INFO
-    org.springframework.security: WARN
-    org.hibernate.SQL: WARN
+    "[com.example.ecommerce]": INFO
+    "[org.springframework.security]": WARN
+    "[org.hibernate.SQL]": WARN
 
 
 FILE: src/main/resources/application-test.yml
@@ -15147,11 +15387,12 @@ app:
     poll-interval: PT1H
   checkout:
     reservation-sweep-interval: PT1H
+    idempotency-purge-interval: PT1H
 
 logging:
   level:
     root: WARN
-    com.example.ecommerce: INFO
+    "[com.example.ecommerce]": INFO
 
 
 FILE: src/main/resources/application.yml
@@ -15179,14 +15420,22 @@ spring:
       ddl-auto: validate
     properties:
       hibernate:
-        jdbc.time_zone: UTC
-        query.in_clause_parameter_padding: true
-        order_inserts: true
-        order_updates: true
-        batch_size: 30
+        # Keys containing '.' are escaped with [] so they are read as literal property names
+        # rather than nested maps.
+        "[jdbc.time_zone]": UTC
+        "[query.in_clause_parameter_padding]": true
+        "[order_inserts]": true
+        "[order_updates]": true
+        "[batch_size]": 30
   flyway:
     enabled: true
     locations: classpath:db/migration
+  # Error response shaping moved from `server.error.*` to `spring.web.error.*` in Spring Boot 4.
+  web:
+    error:
+      include-stacktrace: never
+      include-message: never
+      include-exception: false
   data:
     redis:
       host: ${REDIS_HOST:localhost}
@@ -15200,9 +15449,9 @@ spring:
     producer:
       acks: all
       properties:
-        enable.idempotence: true
-        max.in.flight.requests.per.connection: 5
-        delivery.timeout.ms: 120000
+        "[enable.idempotence]": true
+        "[max.in.flight.requests.per.connection]": 5
+        "[delivery.timeout.ms]": 120000
       key-serializer: org.apache.kafka.common.serialization.StringSerializer
       value-serializer: org.apache.kafka.common.serialization.StringSerializer
     consumer:
@@ -15216,10 +15465,6 @@ spring:
 
 server:
   port: ${SERVER_PORT:8080}
-  error:
-    include-stacktrace: never
-    include-message: never
-    include-exception: false
   shutdown: graceful
   max-http-request-header-size: 16KB
 
@@ -15262,9 +15507,12 @@ app:
   messaging:
     type: ${APP_MESSAGING_TYPE:logging}
     topic-prefix: ecommerce
+    # How long a webhook dedupe record is kept. It only needs to outlive the provider's retry window.
+    inbox-retention: P30D
   checkout:
     reservation-ttl: PT15M
     idempotency-ttl: P7D
+    idempotency-purge-interval: PT1H
     claim-ttl: PT60S
     provider-timeout: PT5S
     reservation-sweep-interval: PT1M
@@ -15285,8 +15533,8 @@ app:
 logging:
   level:
     root: INFO
-    com.example.ecommerce: INFO
-    org.springframework.security: INFO
+    "[com.example.ecommerce]": INFO
+    "[org.springframework.security]": INFO
 
 
 FILE: src/main/resources/logback-spring.xml
@@ -15867,7 +16115,7 @@ package com.example.ecommerce;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /**
@@ -15888,8 +16136,8 @@ public class PostgresTestContainer {
     @Bean
     @ServiceConnection
     @SuppressWarnings("resource")
-    PostgreSQLContainer<?> postgresContainer() {
-        return new PostgreSQLContainer<>(POSTGRES_IMAGE)
+    PostgreSQLContainer postgresContainer() {
+        return new PostgreSQLContainer(POSTGRES_IMAGE)
                 .withDatabaseName("ecommerce")
                 .withUsername("ecommerce")
                 .withPassword("ecommerce")
@@ -16075,6 +16323,108 @@ class PaymentTest {
         assertThat(payment.attempts()).hasSize(1);
         assertThat(payment.attempts().getFirst().id()).isEqualTo(attemptId);
         assertThat(payment.attempts().getFirst().outcome()).isNull();
+    }
+}
+
+
+FILE: src/test/java/com/example/ecommerce/payment/infrastructure/gateway/ResilientPaymentGatewayTest.java
+--------------------------------------------------------------------------------
+package com.example.ecommerce.payment.infrastructure.gateway;
+
+import com.example.ecommerce.payment.application.port.PaymentGateway;
+import com.example.ecommerce.shared.domain.Currency;
+import com.example.ecommerce.shared.domain.Money;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The resilience policy is a business rule: a slow or failing provider must produce an ambiguous
+ * outcome, never a decline, because a decline triggers compensation that releases stock and cancels
+ * an order that may already be paid for.
+ */
+class ResilientPaymentGatewayTest {
+
+    private static final Money AMOUNT = Money.of("25.00", Currency.USD);
+
+    @Test
+    void slowProviderBecomesAmbiguousNotDeclined() {
+        PaymentGateway slow = new PaymentGateway() {
+            @Override
+            public AuthorizationResult authorize(AuthorizationRequest request) {
+                try {
+                    Thread.sleep(5_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return new AuthorizationResult.Approved("late");
+            }
+
+            @Override
+            public ProviderStatus fetchStatus(String providerReference) {
+                return new ProviderStatus.NotFound();
+            }
+        };
+
+        ResilientPaymentGateway gateway = ResilientPaymentGateway.around(slow, Duration.ofMillis(200));
+        try {
+            PaymentGateway.AuthorizationResult result =
+                    gateway.authorize(new PaymentGateway.AuthorizationRequest(UUID.randomUUID(), AMOUNT, "key"));
+            assertThat(result).isInstanceOf(PaymentGateway.AuthorizationResult.Ambiguous.class);
+        } finally {
+            gateway.close();
+        }
+    }
+
+    @Test
+    void failingProviderBecomesProviderError() {
+        PaymentGateway failing = new PaymentGateway() {
+            @Override
+            public AuthorizationResult authorize(AuthorizationRequest request) {
+                throw new IllegalStateException("provider exploded");
+            }
+
+            @Override
+            public ProviderStatus fetchStatus(String providerReference) {
+                return new ProviderStatus.NotFound();
+            }
+        };
+
+        ResilientPaymentGateway gateway = ResilientPaymentGateway.around(failing, Duration.ofSeconds(1));
+        try {
+            PaymentGateway.AuthorizationResult result =
+                    gateway.authorize(new PaymentGateway.AuthorizationRequest(UUID.randomUUID(), AMOUNT, "key"));
+            assertThat(result).isInstanceOf(PaymentGateway.AuthorizationResult.ProviderError.class);
+        } finally {
+            gateway.close();
+        }
+    }
+
+    @Test
+    void healthyProviderPassesThroughUnchanged() {
+        PaymentGateway healthy = new PaymentGateway() {
+            @Override
+            public AuthorizationResult authorize(AuthorizationRequest request) {
+                return new AuthorizationResult.Approved("ref-1");
+            }
+
+            @Override
+            public ProviderStatus fetchStatus(String providerReference) {
+                return new ProviderStatus.Approved(providerReference);
+            }
+        };
+
+        ResilientPaymentGateway gateway = ResilientPaymentGateway.around(healthy, Duration.ofSeconds(1));
+        try {
+            PaymentGateway.AuthorizationResult result =
+                    gateway.authorize(new PaymentGateway.AuthorizationRequest(UUID.randomUUID(), AMOUNT, "key"));
+            assertThat(result).isEqualTo(new PaymentGateway.AuthorizationResult.Approved("ref-1"));
+        } finally {
+            gateway.close();
+        }
     }
 }
 

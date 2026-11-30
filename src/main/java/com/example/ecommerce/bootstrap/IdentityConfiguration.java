@@ -68,9 +68,9 @@ public class IdentityConfiguration {
 
     @Bean
     public RefreshTokenService refreshTokenService(RefreshTokenRepository refreshTokenRepository,
-                                                   IdGenerator idGenerator, Clock clock,
+                                                   IdGenerator idGenerator,
                                                    AppProperties properties) {
-        return new RotatingRefreshTokenService(refreshTokenRepository, idGenerator, clock,
+        return new RotatingRefreshTokenService(refreshTokenRepository, idGenerator,
                 properties.jwt().refreshTokenTtl());
     }
 

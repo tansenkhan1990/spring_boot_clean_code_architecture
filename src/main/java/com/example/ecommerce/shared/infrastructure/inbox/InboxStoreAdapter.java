@@ -39,4 +39,21 @@ public final class InboxStoreAdapter implements InboxStore {
                 .executeUpdate();
         return inserted > 0;
     }
+
+    @Override
+    @Transactional
+    public int deleteProcessedBefore(Instant cutoff, int limit) {
+        return entityManager.createNativeQuery("""
+                        delete from inbox_messages
+                        where (consumer_name, event_id) in (
+                            select consumer_name, event_id from inbox_messages
+                            where processed_at < :cutoff
+                            order by processed_at asc
+                            limit :limit
+                        )
+                        """)
+                .setParameter("cutoff", java.sql.Timestamp.from(cutoff))
+                .setParameter("limit", Math.max(1, limit))
+                .executeUpdate();
+    }
 }

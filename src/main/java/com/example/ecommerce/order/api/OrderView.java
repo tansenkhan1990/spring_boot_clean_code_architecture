@@ -1,7 +1,6 @@
 package com.example.ecommerce.order.api;
 
 import com.example.ecommerce.shared.domain.Money;
-import com.example.ecommerce.shared.domain.id.ProductId;
 
 import java.time.Instant;
 import java.util.List;

@@ -42,7 +42,7 @@ public final class OrderPersistenceAdapter implements OrderRepository {
         entity.setStatus(order.status().name());
         entity.setCurrency(order.currency().name());
         entity.setTotalAmount(order.total().amount());
-        entity.setPaymentId(order.paymentId().map(PaymentId::value).orElse(null));
+        entity.setPaymentId(order.paymentId().map(id -> id.value()).orElse(null));
         entity.setPlacedAt(order.placedAt());
         entity.setPaidAt(order.paidAt());
         entity.setCancelledAt(order.cancelledAt());

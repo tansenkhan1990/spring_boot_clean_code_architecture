@@ -10,4 +10,12 @@ import java.util.UUID;
 public interface InboxStore {
 
     boolean recordIfNew(String consumerName, UUID eventId, String eventType, Instant now);
+
+    /**
+     * Deletes dedupe records processed before {@code cutoff}. A record only needs to outlive the
+     * provider's retry window; keeping it forever grows the table without bound.
+     *
+     * @return the number of rows deleted
+     */
+    int deleteProcessedBefore(Instant cutoff, int limit);
 }
