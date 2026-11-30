@@ -1,6 +1,10 @@
 spring:
   application:
     name: ecommerce-backend
+  # The transactional adapters are final classes that implement a port interface, so JDK dynamic
+  # proxies are used instead of CGLIB subclassing (which cannot proxy a final class).
+  aop:
+    proxy-target-class: false
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/ecommerce}
     username: ${DB_USERNAME:ecommerce}
@@ -31,6 +35,8 @@ spring:
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
       timeout: 500ms
+      repositories:
+        enabled: false
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
     producer:
@@ -103,7 +109,11 @@ app:
     idempotency-ttl: P7D
     claim-ttl: PT60S
     provider-timeout: PT5S
+    reservation-sweep-interval: PT1M
   payment:
+    provider: ${PAYMENT_PROVIDER:simulator}
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:}
+    reconciliation-interval: PT1M
     simulator:
       # Deterministic simulator knobs: amounts whose minor units end with these values
       # are declined / treated as ambiguous timeouts, so failure paths are testable.

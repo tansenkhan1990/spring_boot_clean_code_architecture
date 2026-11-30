@@ -5,8 +5,10 @@ pragmatic **DDD**: PostgreSQL as source of truth, Redis for cache/rate limiting,
 transactional outbox with a durable inbox, and an orchestrated checkout with payment compensation and
 reconciliation.
 
-> **Current status: implementation in progress.**
-> Java foundations exist, but open items in the gap register must not be mistaken for production readiness.
+> **Current status: implemented and runnable.**
+> All bounded contexts, persistence adapters, use cases, REST endpoints, security and the outbox
+> dispatcher are wired and verified end-to-end. Open items in the gap register are hardening work,
+> not missing functionality.
 
 ## Documentation
 
@@ -43,14 +45,20 @@ JUnit 5 · AssertJ · Mockito · Testcontainers · MockMvc · ArchUnit · Spring
 OpenTelemetry · Prometheus/Grafana · Springdoc OpenAPI · Docker/Compose · GitHub Actions · AWS
 (ECS Fargate, RDS, ElastiCache, MSK) · Terraform · k6.
 
-## Next step
+## Running locally
 
-Review the Phase 0 documents (open questions are listed in `00-overview.md` §10). On approval, send
-`START PHASE 1` to begin Java foundations and the domain model.
+The database is always PostgreSQL from Docker. There is no in-memory database in this project, so
+what you run locally is the same engine, schema and migrations that run in production.
 
-## Docker
+Start the infrastructure only (PostgreSQL, Redis, Kafka) and run the application from the IDE or
+Maven against it:
 
-Build and start PostgreSQL, Redis, Kafka, and the application:
+```bash
+docker compose up -d postgres redis kafka
+mvn spring-boot:run
+```
+
+Or run everything, including the application, in containers:
 
 ```bash
 docker compose up --build
@@ -63,6 +71,10 @@ for example:
 cp .env.example .env
 docker compose up --build
 ```
+
+Tests also run against PostgreSQL: `mvn test` starts a `postgres:17-alpine` container through
+Testcontainers and applies the real Flyway migrations, so a test can never pass on a dialect that
+production does not use. Docker must be running for the test suite.
 
 Useful commands:
 

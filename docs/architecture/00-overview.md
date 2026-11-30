@@ -1,11 +1,13 @@
 # Phase 0 — Architecture and Design Overview
 
-**Status:** Phase 0 complete, awaiting review. No implementation code exists yet.
+**Status:** Implemented. The design below is realised in `src/main/java`; the remaining
+production-readiness gaps are tracked in `10-gap-register.md`.
 **Scope of this phase:** requirements, bounded contexts, domain model, application layer, ports,
 API contracts, database schema, transaction boundaries, security, Redis, Kafka/outbox/inbox,
 checkout design, observability, testing, infrastructure, directory structure, ADRs, gap register.
 
-This document is the entry point. Everything below is a design decision, not an implementation.
+This document is the entry point. Everything below is a design decision; where the implementation
+deviates, the deviation is called out in the gap register rather than silently absorbed.
 
 ## 1. Document map
 

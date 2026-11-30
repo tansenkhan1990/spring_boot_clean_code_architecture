@@ -1,21 +1,20 @@
+# Tests run against the same PostgreSQL image the application ships with, started by
+# Testcontainers (see PostgresTestContainer). There is no in-memory database in this project:
+# a test must never pass on a dialect that production does not use.
+#
+# The datasource URL/credentials are injected by the container at runtime, so they are not set here.
 spring:
-  datasource:
-    url: jdbc:h2:mem:ecommerce-test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE
-    username: sa
-    password: ""
-    driver-class-name: org.h2.Driver
+  aop:
+    proxy-target-class: false
   jpa:
     hibernate:
-      ddl-auto: create-drop
+      ddl-auto: validate
   flyway:
-    enabled: false
+    enabled: true
+    clean-disabled: false
   kafka:
     listener:
       auto-startup: false
-  data:
-    redis:
-      repositories:
-        enabled: false
 
 app:
   cache:
@@ -25,6 +24,13 @@ app:
   jwt:
     private-key-pem: ""
     public-key-pem: ""
+  payment:
+    webhook-secret: test-webhook-secret
+    reconciliation-interval: PT1H
+  outbox:
+    poll-interval: PT1H
+  checkout:
+    reservation-sweep-interval: PT1H
 
 logging:
   level:

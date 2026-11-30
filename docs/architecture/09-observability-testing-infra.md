@@ -81,11 +81,15 @@ pool utilisation > 90 %, reservation expiry backlog > 100, payment reconciliatio
 Rules:
 
 - Never mock PostgreSQL transaction semantics or JPA locking — use a real container.
+- There is no in-memory database in this project. `mvn test` starts `postgres:17-alpine` through
+  Testcontainers (`PostgresTestContainer`) and applies the real Flyway migrations, so the schema
+  under test is the schema that ships. Docker must be running for the suite.
 - Fakes implement the port interfaces and live in `test/support`; no Mockito for application tests
   except to assert an interaction that is itself a business rule (rare).
 - No `Thread.sleep` in tests: awaitility for async, test clock/fixed `Clock` for domain.
 - Every bug fix adds a failing test first (documented in the PR description).
-- `@SpringBootTest` tests use a single shared container (Testcontainers reused JVM-wide) to stay fast.
+- `@SpringBootTest` tests share one container instance (`@Import(PostgresTestContainer.class)`) so
+  the suite pays the startup cost once.
 
 ### B2. Mandatory cases per area
 
@@ -111,12 +115,14 @@ is a review blocker regardless of the percentage.
 
 ## Part C — Architecture tests
 
+Implemented in `src/test/java/com/example/ecommerce/ArchitectureTest.java` (9 rules, all green):
+
 ```java
 // domain purity
 noClasses().that().resideInAPackage("..domain..")
     .should().dependOnClassesThat().resideInAnyPackage(
         "org.springframework..", "jakarta.persistence..", "com.fasterxml.jackson..",
-        "org.hibernate..", "org.apache.kafka..", "redis.clients..", "jakarta.servlet..")
+        "org.hibernate..", "org.apache.kafka..", "org.slf4j..", "jakarta.validation..")
     .check();
 
 // no non-determinism in domain
@@ -124,7 +130,7 @@ noClasses().that().resideInAPackage("..domain..")
     .should().callMethod(UUID.class, "randomUUID")
     .orShould().callMethod(Instant.class, "now")
     .orShould().callMethod(LocalDateTime.class, "now")
-    .orShould().callStaticMethod(System.class, "getenv", String.class)
+    .orShould().callMethod(System.class, "currentTimeMillis")
     .check();
 
 // application purity
@@ -132,15 +138,20 @@ noClasses().that().resideInAPackage("..application..")
     .should().dependOnClassesThat().resideInAnyPackage("..infrastructure..", "org.springframework..")
     .check();
 
-// infrastructure must not reach bootstrap; nothing may reach another module's internals
+// no @Service/@Component/@Configuration in application
+// @Transactional only in ..infrastructure..
+// cross-module dependencies must target `..api..` only (bootstrap and web are exempt: the
+// composition root and the inbound adapter are allowed to see module internals)
+// web must not depend on ..infrastructure..
 slices().matching("com.example.ecommerce.(*)..").should().beFreeOfCycles().check();
-// custom rule: cross-module dependencies must target `..api..` only
 ```
 
-Additional enforced rules: controllers must not depend on `..persistence..`; `@Entity` classes only in
-`..infrastructure.persistence..`; `@RestController` classes only in `..infrastructure.web..` or
-`..api..`; `@Service`/`@Component` only in `bootstrap`/`infrastructure`; no `@Transactional` outside
-`infrastructure`; no `java.net.http`/`RestClient` in `application`. Spring Modulith verification plus
+A meta-test (`domainPurityRuleRejectsADeliberateViolation`) imports a deliberately violating class
+from `com.example.ecommerce.archtestfixture.domain` and asserts the rule throws, so a misconfigured
+rule cannot silently pass everything (closes G-31).
+
+Still to add: `@Entity` classes only in `..infrastructure.persistence..`; `@RestController` classes
+only in `..web..`; no `java.net.http`/`RestClient` in `application`; Spring Modulith
 `ApplicationModules.of(...).verify()` and generated module documentation in CI artifacts.
 
 A meta-test asserts that an intentionally violating class (in a test-only package) is rejected — so a
@@ -243,7 +254,7 @@ ecommerce-backend/
 │   ├── shared/{domain,application,infrastructure}
 │   └── bootstrap/{configuration,security,persistence,messaging,observability,web}
 ├── src/main/resources/
-│   ├── application.yml, application-local.yml, application-test.yml, application-prod.yml
+│   ├── application.yml, application-test.yml, application-prod.yml
 │   ├── db/migration/V1__…sql
 │   └── logback-spring.xml
 ├── src/test/java/com/example/ecommerce/

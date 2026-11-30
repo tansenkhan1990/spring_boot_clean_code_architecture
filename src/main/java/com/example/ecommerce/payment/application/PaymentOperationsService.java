@@ -169,9 +169,7 @@ public final class PaymentOperationsService implements PaymentOperations {
     }
 
     PaymentView toView(Payment payment) {
-        return new PaymentView(payment.id().value(), payment.orderId(), payment.customerId().value(),
-                payment.amount(), payment.status().name(), payment.provider(),
-                payment.providerReference().orElse(null), payment.createdAt(), payment.updatedAt());
+        return PaymentView.from(payment);
     }
 
     private Payment requirePayment(UUID paymentId) {

@@ -29,9 +29,7 @@ public final class GetPayment {
             if (!admin && !payment.customerId().equals(requester)) {
                 throw new BusinessRuleViolation(ErrorCode.ACCESS_DENIED, "payment belongs to another customer");
             }
-            return UseCaseResult.ok(new PaymentView(payment.id().value(), payment.orderId(),
-                    payment.customerId().value(), payment.amount(), payment.status().name(), payment.provider(),
-                    payment.providerReference().orElse(null), payment.createdAt(), payment.updatedAt()));
+            return UseCaseResult.ok(PaymentView.from(payment));
         } catch (BusinessRuleViolation e) {
             return UseCaseResult.fail(e.code(), e.detail());
         }

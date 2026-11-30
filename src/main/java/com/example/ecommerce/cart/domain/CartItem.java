@@ -27,6 +27,14 @@ public final class CartItem {
         this.quantity = quantity;
     }
 
+    /** Rehydration for the persistence adapter; performs no validation beyond non-null state. */
+    public static CartItem restore(CartItemId id, ProductId productId, String productName, Money unitPrice,
+                                   int quantity) {
+        return new CartItem(Objects.requireNonNull(id, "id"), Objects.requireNonNull(productId, "productId"),
+                Objects.requireNonNull(productName, "productName"), Objects.requireNonNull(unitPrice, "unitPrice"),
+                quantity);
+    }
+
     void increaseQuantity(int delta) {
         int updated = quantity + delta;
         if (updated > MAX_QUANTITY) {

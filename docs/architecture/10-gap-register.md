@@ -36,7 +36,7 @@ Status values: `open` (not started), `planned` (phase identified), `partial`, `c
 | G-28 | Read-replica routing / CQRS read models if measurement demands | Scaling ceiling on reads | open | 18+ |
 | G-29 | Virtual threads decision validated (pool sizing, provider timeouts) | Thread-pool starvation under load | open | 18 |
 | G-30 | Accessible, documented API versioning/deprecation policy | Breaking clients silently | open | 4 |
-| G-31 | ArchUnit rule meta-test in CI (proves rules actually fail) | False sense of enforcement | planned | 2 |
+| G-31 | ArchUnit rule meta-test in CI (proves rules actually fail) | False sense of enforcement | closed (`ArchitectureTest.domainPurityRuleRejectsADeliberateViolation`) | 2 |
 | G-32 | Cart/session behaviour for anonymous users (carts require a customer today) | Conversion limitation | open | post-23 |
 
 ## Referenced incompleteness from the blueprint's FastAPI reference

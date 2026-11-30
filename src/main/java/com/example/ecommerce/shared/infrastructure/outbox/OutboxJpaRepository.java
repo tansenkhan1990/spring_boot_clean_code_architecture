@@ -16,9 +16,12 @@ public interface OutboxJpaRepository extends JpaRepository<OutboxEventJpaEntity,
 
     /**
      * Claims a batch for dispatch. The pessimistic lock keeps two application instances from
-     * publishing the same row concurrently; production PostgreSQL additionally uses
-     * {@code FOR UPDATE SKIP LOCKED} (see the implementation notes in the README), which H2 cannot
-     * express and which therefore is not used as a native query here.
+     * publishing the same row concurrently.
+     *
+     * <p>Known limitation: this does not use {@code FOR UPDATE SKIP LOCKED}, so a second instance
+     * blocks on the first instance's batch instead of claiming a different one. That is acceptable
+     * for a single-instance deployment and is tracked in the gap register; adding
+     * {@code SKIP LOCKED} requires a native query.</p>
      */
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
