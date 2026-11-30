@@ -1,0 +1,32 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:ecommerce-test;MODE=PostgreSQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE
+    username: sa
+    password: ""
+    driver-class-name: org.h2.Driver
+  jpa:
+    hibernate:
+      ddl-auto: create-drop
+  flyway:
+    enabled: false
+  kafka:
+    listener:
+      auto-startup: false
+  data:
+    redis:
+      repositories:
+        enabled: false
+
+app:
+  cache:
+    type: local
+  messaging:
+    type: logging
+  jwt:
+    private-key-pem: ""
+    public-key-pem: ""
+
+logging:
+  level:
+    root: WARN
+    com.example.ecommerce: INFO

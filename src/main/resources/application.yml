@@ -1,0 +1,121 @@
+spring:
+  application:
+    name: ecommerce-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/ecommerce}
+    username: ${DB_USERNAME:ecommerce}
+    password: ${DB_PASSWORD:ecommerce}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:12}
+      minimum-idle: 2
+      connection-timeout: 2000
+      validation-timeout: 1000
+      leak-detection-threshold: 10000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc.time_zone: UTC
+        query.in_clause_parameter_padding: true
+        order_inserts: true
+        order_updates: true
+        batch_size: 30
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 500ms
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+        max.in.flight.requests.per.connection: 5
+        delivery.timeout.ms: 120000
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    consumer:
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      max-poll-records: 50
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      ack-mode: manual_immediate
+
+server:
+  port: ${SERVER_PORT:8080}
+  error:
+    include-stacktrace: never
+    include-message: never
+    include-exception: false
+  shutdown: graceful
+  max-http-request-header-size: 16KB
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: when-authorized
+      probes:
+        enabled: true
+  metrics:
+    tags:
+      application: ${spring.application.name}
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+app:
+  jwt:
+    issuer: ${JWT_ISSUER:http://localhost:8080}
+    audience: ${JWT_AUDIENCE:ecommerce-api}
+    access-token-ttl: PT15M
+    refresh-token-ttl: P14D
+    private-key-pem: ${JWT_PRIVATE_KEY_PEM:}
+    public-key-pem: ${JWT_PUBLIC_KEY_PEM:}
+  security:
+    cors-allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
+    login-max-attempts: 10
+    login-window: PT1M
+  cache:
+    type: ${APP_CACHE_TYPE:local}
+    product-ttl: PT60S
+    category-ttl: PT300S
+  messaging:
+    type: ${APP_MESSAGING_TYPE:logging}
+    topic-prefix: ecommerce
+  checkout:
+    reservation-ttl: PT15M
+    idempotency-ttl: P7D
+    claim-ttl: PT60S
+    provider-timeout: PT5S
+  payment:
+    simulator:
+      # Deterministic simulator knobs: amounts whose minor units end with these values
+      # are declined / treated as ambiguous timeouts, so failure paths are testable.
+      decline-suffix: "13"
+      ambiguous-suffix: "99"
+  outbox:
+    batch-size: 100
+    poll-interval: PT0.5S
+    max-attempts: 12
+
+logging:
+  level:
+    root: INFO
+    com.example.ecommerce: INFO
+    org.springframework.security: INFO

@@ -1,0 +1,13 @@
+.git
+.github
+.idea
+.vscode
+target
+*.iml
+.env
+.tools
+docs
+load-tests
+**/*.log
+**/*.db
+**/*.mv.db
