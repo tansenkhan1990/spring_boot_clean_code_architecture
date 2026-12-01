@@ -5,11 +5,10 @@ import com.example.ecommerce.checkout.application.ReconcilePayments;
 import com.example.ecommerce.payment.api.PaymentOperations;
 import com.example.ecommerce.payment.api.PaymentView;
 import com.example.ecommerce.payment.api.PaymentWebhookVerifier;
-import com.example.ecommerce.shared.application.UseCaseResult;
-import com.example.ecommerce.checkout.infrastructure.web.PaymentResponse;
-import com.example.ecommerce.shared.infrastructure.web.ApiExceptionHandler;
+import com.example.ecommerce.shared.infrastructure.web.ApiResponses;
 import com.example.ecommerce.shared.infrastructure.web.AuthenticatedCustomer;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -58,19 +57,17 @@ public class PaymentController {
     @PostMapping("/{paymentId}/confirm")
     public ResponseEntity<?> confirm(@PathVariable UUID paymentId, Authentication authentication,
                                      HttpServletRequest servletRequest) {
-        return switch (reconcilePayments.executeFor(paymentId, AuthenticatedCustomer.customerId(authentication),
-                AuthenticatedCustomer.isAdmin(authentication))) {
-            case UseCaseResult.Success<PaymentView> success -> {
-                PaymentView payment = success.value();
-                // A payment still awaiting an authoritative provider answer is accepted, not final.
-                if ("PENDING".equals(payment.status()) || "REQUIRES_RECONCILIATION".equals(payment.status())) {
-                    yield ResponseEntity.accepted().body(PaymentResponse.from(payment));
-                }
-                yield ResponseEntity.ok(PaymentResponse.from(payment));
-            }
-            case UseCaseResult.Failure<?> failure ->
-                    ApiExceptionHandler.fromFailure(failure, servletRequest.getRequestURI());
-        };
+        return ApiResponses.respondWith(
+                reconcilePayments.executeFor(paymentId, AuthenticatedCustomer.customerId(authentication),
+                        AuthenticatedCustomer.isAdmin(authentication)),
+                PaymentController::statusOf, PaymentResponse::from, servletRequest);
+    }
+
+    /** A payment the provider has not settled is accepted, not confirmed; anything else is final. */
+    private static HttpStatus statusOf(PaymentView payment) {
+        boolean awaitingProvider = "PENDING".equals(payment.status())
+                || "REQUIRES_RECONCILIATION".equals(payment.status());
+        return awaitingProvider ? HttpStatus.ACCEPTED : HttpStatus.OK;
     }
 
     @PostMapping("/webhooks/{provider}")
@@ -84,10 +81,7 @@ public class PaymentController {
                                      HttpServletRequest servletRequest) {
         PaymentWebhookVerifier.WebhookHeaders headers =
                 new PaymentWebhookVerifier.WebhookHeaders(eventId, reference, outcome, timestamp);
-        return switch (handlePaymentWebhook.execute(provider, rawBody, signature, headers)) {
-            case UseCaseResult.Success<Void> _ -> ResponseEntity.ok().build();
-            case UseCaseResult.Failure<?> failure ->
-                    ApiExceptionHandler.fromFailure(failure, servletRequest.getRequestURI());
-        };
+        return ApiResponses.noBody(handlePaymentWebhook.execute(provider, rawBody, signature, headers),
+                HttpStatus.OK, servletRequest);
     }
 }

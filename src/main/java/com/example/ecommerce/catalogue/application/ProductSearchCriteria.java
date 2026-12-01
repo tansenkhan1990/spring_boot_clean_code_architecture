@@ -24,6 +24,10 @@ public record ProductSearchCriteria(
         }
     }
 
+    public ProductSearchCriteria withStatus(ProductStatus newStatus) {
+        return new ProductSearchCriteria(nameContains, categoryId, newStatus, page, size, sortBy, ascending);
+    }
+
     public enum SortBy {
         NAME,
         PRICE,

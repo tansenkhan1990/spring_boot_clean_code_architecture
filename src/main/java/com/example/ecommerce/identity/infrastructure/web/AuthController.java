@@ -1,6 +1,5 @@
 package com.example.ecommerce.identity.infrastructure.web;
 
-import com.example.ecommerce.identity.application.dto.IssuedTokens;
 import com.example.ecommerce.identity.application.dto.RegisteredAccount;
 import com.example.ecommerce.identity.application.usecase.AuthenticateCustomer;
 import com.example.ecommerce.identity.application.usecase.Logout;
@@ -14,7 +13,6 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -89,7 +87,7 @@ public class AuthController {
     }
 
     @PostMapping("/logout")
-    public ResponseEntity<ProblemDetail> logout(@RequestBody(required = false) LogoutRequest request) {
+    public ResponseEntity<Void> logout(@RequestBody(required = false) LogoutRequest request) {
         logout.execute(request == null ? null : request.refreshToken());
         return ResponseEntity.status(HttpStatus.NO_CONTENT).build();
     }

@@ -75,6 +75,22 @@ class WebContractTest {
     }
 
     @Test
+    void invalidPaginationIsRejectedWithFieldErrors() throws Exception {
+        mockMvc.perform(get("/api/v1/products").param("size", "500"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.errors[0].field").value("size"));
+    }
+
+    @Test
+    void unknownSortFieldIsRejectedWithFieldErrors() throws Exception {
+        mockMvc.perform(get("/api/v1/products").param("sort", "bogus,asc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("VALIDATION_FAILED"))
+                .andExpect(jsonPath("$.errors[0].field").value("sort"));
+    }
+
+    @Test
     void invalidRegistrationBodyIsRejectedWithProblemDetails() throws Exception {
         mockMvc.perform(post("/api/v1/auth/register")
                         .contentType("application/json")

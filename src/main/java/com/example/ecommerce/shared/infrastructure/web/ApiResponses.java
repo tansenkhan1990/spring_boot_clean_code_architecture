@@ -45,6 +45,24 @@ public final class ApiResponses {
         };
     }
 
+    /** Uses the status the returned value itself decides, e.g. 200 vs 202 for a payment outcome. */
+    public static <T> ResponseEntity<?> respondWith(UseCaseResult<T> result, Function<T, HttpStatus> status,
+                                                    Function<T, ?> mapper, HttpServletRequest request) {
+        return switch (result) {
+            case UseCaseResult.Success<T> success ->
+                    ResponseEntity.status(status.apply(success.value())).body(mapper.apply(success.value()));
+            case UseCaseResult.Failure<?> failure -> ApiExceptionHandler.fromFailure(failure, request.getRequestURI());
+        };
+    }
+
+    public static ResponseEntity<?> noBody(UseCaseResult<Void> result, HttpStatus status,
+                                           HttpServletRequest request) {
+        return switch (result) {
+            case UseCaseResult.Success<Void> _ -> ResponseEntity.status(status).build();
+            case UseCaseResult.Failure<?> failure -> ApiExceptionHandler.fromFailure(failure, request.getRequestURI());
+        };
+    }
+
     public static ResponseEntity<?> noContent(UseCaseResult<Void> result, HttpServletRequest request) {
         return switch (result) {
             case UseCaseResult.Success<Void> _ -> ResponseEntity.status(HttpStatus.NO_CONTENT).build();

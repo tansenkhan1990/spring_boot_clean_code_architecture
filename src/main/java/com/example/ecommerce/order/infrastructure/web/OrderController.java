@@ -6,7 +6,7 @@ import com.example.ecommerce.order.application.usecase.ListCustomerOrders;
 import com.example.ecommerce.shared.infrastructure.web.ApiResponses;
 import com.example.ecommerce.shared.infrastructure.web.AuthenticatedCustomer;
 import com.example.ecommerce.shared.infrastructure.web.PageDto;
-import com.example.ecommerce.shared.infrastructure.web.ProblemDetails;
+import com.example.ecommerce.shared.infrastructure.web.PageParameters;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -17,15 +17,12 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.util.Map;
 import java.util.UUID;
 
 /** Order endpoints. Ownership is enforced inside the use case, not by the controller. */
 @RestController
 @RequestMapping("/api/v1/orders")
 public class OrderController {
-
-    private static final int MAX_PAGE_SIZE = 100;
 
     private final GetOrder getOrder;
     private final ListCustomerOrders listCustomerOrders;
@@ -41,13 +38,10 @@ public class OrderController {
     public ResponseEntity<?> list(@RequestParam(defaultValue = "0") int page,
                                   @RequestParam(defaultValue = "20") int size, Authentication authentication,
                                   HttpServletRequest servletRequest) {
-        if (page < 0 || size < 1 || size > MAX_PAGE_SIZE) {
-            return ResponseEntity.badRequest().body(ProblemDetails.validation("invalid pagination",
-                    Map.of("page", "must be >= 0", "size", "must be between 1 and " + MAX_PAGE_SIZE),
-                    servletRequest.getRequestURI()));
-        }
+        PageParameters window = PageParameters.of(page, size);
         return ApiResponses.ok(
-                listCustomerOrders.execute(AuthenticatedCustomer.customerId(authentication), page, size),
+                listCustomerOrders.execute(AuthenticatedCustomer.customerId(authentication),
+                        window.page(), window.size()),
                 result -> PageDto.from(result, OrderResponse::from), servletRequest);
     }
 

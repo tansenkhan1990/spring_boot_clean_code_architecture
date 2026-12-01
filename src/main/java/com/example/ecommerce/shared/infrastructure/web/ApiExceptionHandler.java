@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.NoHandlerFoundException;
 
+import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -56,6 +57,14 @@ public class ApiExceptionHandler {
         log.debug("persistence conflict constraint={} path={}", conflict.constraint(), request.getRequestURI());
         return respond(ProblemDetails.of(ErrorCode.VALIDATION_FAILED,
                 "the request conflicts with existing data", request.getRequestURI()));
+    }
+
+    @ExceptionHandler(BadRequestException.class)
+    public ResponseEntity<ProblemDetail> handleBadRequest(BadRequestException badRequest,
+                                                          HttpServletRequest request) {
+        log.debug("bad request path={} errors={}", request.getRequestURI(), badRequest.errors());
+        return respond(ProblemDetails.validation(badRequest.getMessage(), badRequest.errors(),
+                request.getRequestURI()));
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -108,7 +117,7 @@ public class ApiExceptionHandler {
     private ResponseEntity<ProblemDetail> notFound(HttpServletRequest request) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, "no such endpoint");
         problem.setTitle("Not Found");
-        problem.setInstance(java.net.URI.create(request.getRequestURI()));
+        problem.setInstance(URI.create(request.getRequestURI()));
         problem.setProperty("code", "NOT_FOUND");
         return ResponseEntity.status(HttpStatus.NOT_FOUND).body(problem);
     }
@@ -119,7 +128,7 @@ public class ApiExceptionHandler {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
                 "the request could not be completed");
         problem.setTitle("Internal Server Error");
-        problem.setInstance(java.net.URI.create(request.getRequestURI()));
+        problem.setInstance(URI.create(request.getRequestURI()));
         problem.setProperty("code", "INTERNAL_ERROR");
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(problem);
     }

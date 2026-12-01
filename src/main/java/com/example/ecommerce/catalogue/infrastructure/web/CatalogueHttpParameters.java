@@ -2,8 +2,10 @@ package com.example.ecommerce.catalogue.infrastructure.web;
 
 import com.example.ecommerce.catalogue.application.ProductSearchCriteria;
 import com.example.ecommerce.catalogue.domain.ProductStatus;
+import com.example.ecommerce.shared.infrastructure.web.BadRequestException;
 
 import java.util.Locale;
+import java.util.Map;
 
 /** Translates catalogue query-string values into application-layer criteria. */
 final class CatalogueHttpParameters {
@@ -18,7 +20,8 @@ final class CatalogueHttpParameters {
         try {
             return ProductStatus.valueOf(status.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
-            throw new IllegalArgumentException("unknown status: " + status);
+            throw new BadRequestException("invalid query parameter",
+                    Map.of("status", "unknown status: " + status));
         }
     }
 
@@ -31,7 +34,8 @@ final class CatalogueHttpParameters {
             case "name" -> ProductSearchCriteria.SortBy.NAME;
             case "price" -> ProductSearchCriteria.SortBy.PRICE;
             case "createdAt" -> ProductSearchCriteria.SortBy.CREATED_AT;
-            default -> throw new IllegalArgumentException("unknown sort field: " + field);
+            default -> throw new BadRequestException("invalid query parameter",
+                    Map.of("sort", "unknown sort field: " + field));
         };
     }
 

@@ -3,6 +3,7 @@ package com.example.ecommerce.bootstrap.security;
 import com.example.ecommerce.bootstrap.AppProperties;
 import com.example.ecommerce.identity.domain.Role;
 import com.example.ecommerce.shared.domain.ErrorCode;
+import com.example.ecommerce.shared.infrastructure.web.ProblemDetailsWriter;
 import com.nimbusds.jose.jwk.JWKSet;
 import com.nimbusds.jose.jwk.RSAKey;
 import com.nimbusds.jose.jwk.source.ImmutableJWKSet;
@@ -13,7 +14,6 @@ import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.convert.converter.Converter;
-import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -66,8 +66,8 @@ public class SecurityConfiguration {
     private static final Logger log = LoggerFactory.getLogger(SecurityConfiguration.class);
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, CorsConfigurationSource corsSource)
-            throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, CorsConfigurationSource corsSource,
+                                                   ProblemDetailsWriter problems) throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
                 .cors(cors -> cors.configurationSource(corsSource))
@@ -84,11 +84,11 @@ public class SecurityConfiguration {
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(oauth2 -> oauth2
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(converter()))
-                        .authenticationEntryPoint(problemAuthenticationEntryPoint())
-                        .accessDeniedHandler(problemAccessDeniedHandler()))
+                        .authenticationEntryPoint(problemAuthenticationEntryPoint(problems))
+                        .accessDeniedHandler(problemAccessDeniedHandler(problems)))
                 .exceptionHandling(exceptions -> exceptions
-                        .authenticationEntryPoint(problemAuthenticationEntryPoint())
-                        .accessDeniedHandler(problemAccessDeniedHandler()))
+                        .authenticationEntryPoint(problemAuthenticationEntryPoint(problems))
+                        .accessDeniedHandler(problemAccessDeniedHandler(problems)))
                 .headers(headers -> headers
                         .contentTypeOptions(Customizer.withDefaults())
                         .frameOptions(frame -> frame.deny())
@@ -101,25 +101,16 @@ public class SecurityConfiguration {
      * 401/403 must carry the same RFC 9457 shape as every other error, and must never reveal
      * whether a resource exists. Without these handlers Spring Security answers with an empty body.
      */
-    private org.springframework.security.web.AuthenticationEntryPoint problemAuthenticationEntryPoint() {
-        return (request, response, authException) -> writeProblem(response, HttpStatus.UNAUTHORIZED,
-                ErrorCode.INVALID_TOKEN, "authentication is required", request.getRequestURI());
+    private org.springframework.security.web.AuthenticationEntryPoint problemAuthenticationEntryPoint(
+            ProblemDetailsWriter problems) {
+        return (request, response, authException) -> problems.write(response, ErrorCode.INVALID_TOKEN,
+                "authentication is required", request.getRequestURI());
     }
 
-    private org.springframework.security.web.access.AccessDeniedHandler problemAccessDeniedHandler() {
-        return (request, response, accessDeniedException) -> writeProblem(response, HttpStatus.FORBIDDEN,
-                ErrorCode.ACCESS_DENIED, "access is denied", request.getRequestURI());
-    }
-
-    private void writeProblem(jakarta.servlet.http.HttpServletResponse response, HttpStatus status,
-                              ErrorCode code, String detail, String instance) throws java.io.IOException {
-        response.setStatus(status.value());
-        response.setContentType(org.springframework.http.MediaType.APPLICATION_PROBLEM_JSON_VALUE);
-        String body = "{\"type\":\"https://errors.example.com/" + code.name().toLowerCase().replace('_', '-')
-                + "\",\"title\":\"" + status.getReasonPhrase() + "\",\"status\":" + status.value()
-                + ",\"detail\":\"" + detail + "\",\"instance\":\"" + instance + "\",\"code\":\""
-                + code.name() + "\"}";
-        response.getWriter().write(body);
+    private org.springframework.security.web.access.AccessDeniedHandler problemAccessDeniedHandler(
+            ProblemDetailsWriter problems) {
+        return (request, response, accessDeniedException) -> problems.write(response, ErrorCode.ACCESS_DENIED,
+                "access is denied", request.getRequestURI());
     }
 
     @Bean

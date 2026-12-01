@@ -17,12 +17,11 @@ import com.example.ecommerce.shared.application.UseCaseResult;
 import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.id.CategoryId;
 import com.example.ecommerce.shared.domain.id.ProductId;
-import com.example.ecommerce.shared.infrastructure.web.ApiExceptionHandler;
 import com.example.ecommerce.shared.infrastructure.web.ApiResponses;
 import com.example.ecommerce.shared.infrastructure.web.AuthenticatedCustomer;
 import com.example.ecommerce.shared.infrastructure.web.HttpValues;
 import com.example.ecommerce.shared.infrastructure.web.PageDto;
-import com.example.ecommerce.shared.infrastructure.web.ProblemDetails;
+import com.example.ecommerce.shared.infrastructure.web.PageParameters;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
@@ -41,7 +40,6 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.net.URI;
-import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -52,8 +50,6 @@ import java.util.UUID;
 @RestController
 @RequestMapping("/api/v1")
 public class CatalogueController {
-
-    private static final int MAX_PAGE_SIZE = 100;
 
     private final CreateCategory createCategory;
     private final ListCategories listCategories;
@@ -130,26 +126,14 @@ public class CatalogueController {
                                           @RequestParam(defaultValue = "createdAt,desc") String sort,
                                           Authentication authentication,
                                           HttpServletRequest servletRequest) {
-        if (page < 0 || size < 1 || size > MAX_PAGE_SIZE) {
-            return ResponseEntity.badRequest().body(ProblemDetails.validation("invalid pagination",
-                    Map.of("page", "must be >= 0", "size", "must be between 1 and " + MAX_PAGE_SIZE),
-                    servletRequest.getRequestURI()));
-        }
-        ProductSearchCriteria criteria;
-        try {
-            criteria = new ProductSearchCriteria(q, categoryId == null ? null : new CategoryId(categoryId),
-                    CatalogueHttpParameters.status(status), page, size,
-                    CatalogueHttpParameters.sortBy(sort), CatalogueHttpParameters.ascending(sort));
-        } catch (IllegalArgumentException e) {
-            return ResponseEntity.badRequest().body(ProblemDetails.validation("invalid query parameter",
-                    Map.of("sort", e.getMessage() == null ? "is invalid" : e.getMessage()),
-                    servletRequest.getRequestURI()));
-        }
-        // Anonymous callers only ever see ACTIVE products; administrators may filter explicitly.
-        if (!AuthenticatedCustomer.isAdmin(authentication) && criteria.status() == null) {
-            criteria = new ProductSearchCriteria(criteria.nameContains(), criteria.categoryId(),
-                    ProductStatus.ACTIVE, criteria.page(), criteria.size(), criteria.sortBy(),
-                    criteria.ascending());
+        PageParameters window = PageParameters.of(page, size);
+        ProductSearchCriteria criteria = new ProductSearchCriteria(q,
+                categoryId == null ? null : new CategoryId(categoryId), CatalogueHttpParameters.status(status),
+                window.page(), window.size(), CatalogueHttpParameters.sortBy(sort),
+                CatalogueHttpParameters.ascending(sort));
+        // Non-administrators only ever see ACTIVE products, whatever status they ask for.
+        if (!AuthenticatedCustomer.isAdmin(authentication)) {
+            criteria = criteria.withStatus(ProductStatus.ACTIVE);
         }
         return ApiResponses.ok(listProducts.execute(criteria),
                 result -> PageDto.from(result, ProductResponse::from), servletRequest);
@@ -161,9 +145,8 @@ public class CatalogueController {
         UseCaseResult<Product> result = getProduct.execute(new ProductId(productId));
         if (result instanceof UseCaseResult.Success<Product> success
                 && !success.value().isPurchasable() && !AuthenticatedCustomer.isAdmin(authentication)) {
-            return ApiExceptionHandler.fromFailure(
-                    new UseCaseResult.Failure<>(ErrorCode.PRODUCT_NOT_FOUND, "product not found", Map.of()),
-                    servletRequest.getRequestURI());
+            // Hide the product entirely: revealing that an inactive product exists is a data leak.
+            result = UseCaseResult.fail(ErrorCode.PRODUCT_NOT_FOUND, "product not found");
         }
         return ApiResponses.ok(result, ProductResponse::from, servletRequest);
     }

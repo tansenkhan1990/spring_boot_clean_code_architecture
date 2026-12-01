@@ -21,6 +21,7 @@ import com.example.ecommerce.shared.infrastructure.persistence.UnitOfWorkAdapter
 import com.example.ecommerce.shared.infrastructure.ratelimit.InMemoryRateLimiter;
 import com.example.ecommerce.shared.infrastructure.ratelimit.RedisRateLimiter;
 import com.example.ecommerce.shared.infrastructure.time.SystemClock;
+import com.example.ecommerce.shared.infrastructure.web.ProblemDetailsWriter;
 import jakarta.persistence.EntityManager;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -28,6 +29,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Infrastructure beans shared by every module. The application layer declares the ports; this
@@ -39,6 +41,12 @@ public class SharedConfiguration {
     @Bean
     public Clock clock() {
         return new SystemClock();
+    }
+
+    /** Used by the security filter chain, which answers before Spring MVC's error handling runs. */
+    @Bean
+    public ProblemDetailsWriter problemDetailsWriter(ObjectMapper objectMapper) {
+        return new ProblemDetailsWriter(objectMapper);
     }
 
     @Bean
