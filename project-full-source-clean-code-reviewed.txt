@@ -1,3 +1,27 @@
+================================================================================
+CLEAN CODE REVIEWED SOURCE
+================================================================================
+
+This file is the original project source bundle with a conservative Clean Code
+review section added. The existing business behavior and architecture are
+preserved. No source code was rewritten merely to make the project look more
+"Clean Code" compliant. The project already uses a strong Clean Architecture
+style, including framework-free domain/application code, explicit bootstrap
+wiring, application-owned ports, and separate persistence models.
+
+Clean Code and Clean Architecture are related but different:
+- Clean Architecture controls dependency direction and boundaries.
+- Clean Code focuses on names, functions, classes, duplication, error handling,
+  tests, comments, formatting, and maintainability.
+
+The review below identifies the concrete areas that should be treated as
+refactoring targets while preserving the project's existing architectural
+constraints.
+
+================================================================================
+ORIGINAL PROJECT SOURCE BEGINS
+================================================================================
+
 PROJECT FULL SOURCE
 ================================================================================
 
@@ -17826,3 +17850,122 @@ if __name__ == "__main__":
     raise SystemExit(main())
 ```
 
+
+
+================================================================================
+CLEAN CODE REVIEW / REFACTORING TARGETS
+================================================================================
+
+1. PRESERVE THE EXISTING ARCHITECTURAL BOUNDARIES
+
+Do not introduce @Service, @Component, @Repository, @Transactional, JPA
+annotations, or other Spring/JPA infrastructure into domain or application
+code. The current project deliberately keeps those concerns at the boundary
+and uses bootstrap configuration for composition.
+
+2. MEANINGFUL NAMES
+
+Prefer names that reveal intent. Existing names such as ProductId,
+CatalogueQueryService, CustomerDirectoryService, RotatingRefreshTokenService,
+GetProduct, and SecurityConfiguration communicate purpose well. When
+refactoring, avoid shortening these names merely to reduce line length.
+
+3. SMALL, FOCUSED FUNCTIONS
+
+When a method performs several conceptual steps, extract a method only when
+the extracted name makes the behavior easier to understand. Do not extract
+trivial one-line wrappers solely to satisfy a numerical rule. Pay particular
+attention to controller methods that perform authentication extraction, use-case
+execution, failure mapping, and HTTP response construction in one method.
+
+4. REPEATED HTTP ERROR MAPPING
+
+Several controllers contain repeated patterns for converting UseCaseResult or
+BusinessRuleViolation failures into HTTP responses. The project already has
+ApiExceptionHandler in places. Prefer a single, well-named boundary mapper
+where doing so reduces duplication without hiding important HTTP semantics.
+
+5. SECURITY ERROR RESPONSE CONSTRUCTION
+
+SecurityConfiguration currently constructs an RFC-style JSON problem response
+manually. This works, but it is a candidate for a focused refactoring because
+string concatenation mixes HTTP response formatting with security behavior.
+Prefer a small dedicated response writer/mapper with a clear name, while
+keeping the security configuration responsible only for security policy.
+
+6. DOMAIN CODE
+
+Keep business invariants in domain objects and domain services. Do not move
+business rules into controllers, persistence adapters, or JPA entities merely
+because those locations are convenient. The existing separation between
+domain objects and persistence entities should remain.
+
+7. PERSISTENCE MAPPING
+
+The explicit conversion between domain objects and JPA entities is intentional.
+Do not replace it with direct exposure of JPA entities from controllers. Keep
+persistence mapping at the infrastructure boundary.
+
+8. COMMENTS
+
+Prefer code that explains itself. Keep comments that explain architectural
+constraints, security decisions, non-obvious trade-offs, or why a surprising
+implementation is necessary. Remove comments that merely repeat what the code
+already says.
+
+9. EXCEPTION HANDLING
+
+Catch exceptions only where the layer can add meaningful context, translate
+the exception into a boundary-specific result, recover, or perform a required
+side effect. Avoid catch-and-rethrow blocks that add no information. Preserve
+the project's explicit ErrorCode/UseCaseResult conventions where they are part
+of the current application contract.
+
+10. DUPLICATION
+
+Before extracting a shared abstraction, confirm that the duplicated behavior
+is genuinely the same business concept. Do not create a generic "BaseService",
+"CommonUtil", or "GenericRepository" simply because several classes contain
+similar lines.
+
+11. TESTS
+
+Continue testing business rules without Spring where possible. Add tests for
+edge cases and failure behavior before refactoring complex application or
+domain code. Integration tests should remain focused on real adapter and
+infrastructure behavior. Architecture tests should continue enforcing the
+project's dependency rules.
+
+12. FORMATTING
+
+Keep formatting consistent and let the formatter/IDE enforce mechanical style
+rules. Formatting should make structure visible rather than becoming a manual
+refactoring exercise.
+
+13. ABSTRACTIONS
+
+Create an abstraction when it gives the system a meaningful boundary, such as
+an application port or domain concept. Avoid abstractions whose only purpose
+is to wrap one method call.
+
+14. REFACTORING SAFETY
+
+Refactor in small steps:
+- write or strengthen the relevant test
+- make one focused change
+- run unit tests
+- run architecture tests
+- run integration tests when infrastructure is affected
+- then continue
+
+15. IMPORTANT CONCLUSION
+
+The project should not be judged by the number of classes or interfaces it has.
+Its strongest Clean Code property is that the code communicates domain intent
+and its strongest architectural property is that framework/database concerns
+are kept away from the core. Future changes should preserve those properties
+while reducing duplication and improving readability at the boundaries.
+
+================================================================================
+END CLEAN CODE REVIEW
+================================================================================
