@@ -28,3 +28,7 @@ out/
 *.db
 *.mv.db
 *.trace.db
+
+# python tooling
+__pycache__/
+*.pyc
