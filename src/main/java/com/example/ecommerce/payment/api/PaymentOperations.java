@@ -27,6 +27,9 @@ public interface PaymentOperations {
 
     PaymentView require(UUID paymentId);
 
+    /** Reads a payment and enforces that the caller owns it (or is an admin). */
+    PaymentView requireForCustomer(UUID paymentId, CustomerId requester, boolean admin);
+
     Optional<PaymentView> findByProviderReference(String provider, String providerReference);
 
     Optional<PaymentView> findByOrderId(UUID orderId);

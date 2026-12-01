@@ -6,7 +6,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.util.Objects;
 
-/** Delegates password hashing to the configured Spring Security encoder (BCrypt by default). */
+/** Delegates password hashing to the configured Spring Security encoder (Argon2id). */
 public final class SpringPasswordHasher implements PasswordHasher {
 
     private final PasswordEncoder encoder;

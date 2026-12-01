@@ -6,6 +6,7 @@ import com.example.ecommerce.identity.application.port.AccountRepository;
 import com.example.ecommerce.identity.application.port.PasswordHasher;
 import com.example.ecommerce.identity.domain.Account;
 import com.example.ecommerce.identity.domain.EmailAddress;
+import com.example.ecommerce.identity.domain.PasswordHash;
 import com.example.ecommerce.shared.application.PersistenceConflictException;
 import com.example.ecommerce.shared.application.UseCaseResult;
 import com.example.ecommerce.shared.application.port.Clock;
@@ -49,9 +50,12 @@ public final class RegisterCustomer {
                 return UseCaseResult.fail(ErrorCode.EMAIL_ALREADY_REGISTERED, "email already registered");
             }
             Instant now = clock.now();
+            // Hash before opening the transaction: password hashing is deliberately slow and must
+            // not hold a database connection while it runs.
+            PasswordHash passwordHash = passwordHasher.hash(rawPassword);
             return unitOfWork.inTransaction(() -> {
                 Account account = Account.register(new AccountId(idGenerator.nextId()), address,
-                        passwordHasher.hash(rawPassword), now);
+                        passwordHash, now);
                 accounts.save(account);
                 CustomerId customerId = customers.create(account.id(), address.value(), displayName, now);
                 return UseCaseResult.ok(new RegisteredAccount(account.id().value(), customerId.value(),

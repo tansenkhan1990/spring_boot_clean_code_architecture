@@ -21,6 +21,7 @@
         <java.version>25</java.version>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <archunit.version>1.5.1</archunit.version>
+        <spring-modulith.version>2.1.1</spring-modulith.version>
         <bouncycastle.version>1.87</bouncycastle.version>
         <resilience4j.version>2.4.0</resilience4j.version>
         <springdoc.version>3.2.1</springdoc.version>
@@ -142,6 +143,12 @@
             <artifactId>archunit-junit5</artifactId>
             <version>${archunit.version}</version>
             <scope>test</scope>
+        </dependency>
+        <!-- Module verification and the @NamedInterface markers that publish each module api. -->
+        <dependency>
+            <groupId>org.springframework.modulith</groupId>
+            <artifactId>spring-modulith-core</artifactId>
+            <version>${spring-modulith.version}</version>
         </dependency>
         <!-- Tests run against the same PostgreSQL image as production; there is no in-memory
              database anywhere in this project, so a test can never pass on a dialect we do not ship. -->

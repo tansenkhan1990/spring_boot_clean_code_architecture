@@ -1,15 +1,11 @@
 package com.example.ecommerce.checkout.application;
 
-import com.example.ecommerce.cart.api.CartLine;
 import com.example.ecommerce.cart.api.CartOperations;
 import com.example.ecommerce.cart.api.CartSnapshot;
 import com.example.ecommerce.catalogue.api.ProductCatalogue;
-import com.example.ecommerce.catalogue.api.ProductSnapshot;
 import com.example.ecommerce.checkout.api.CheckoutResponse;
 import com.example.ecommerce.customer.api.CustomerDirectory;
-import com.example.ecommerce.inventory.api.ReservationLine;
 import com.example.ecommerce.inventory.api.StockService;
-import com.example.ecommerce.order.api.OrderDraftLine;
 import com.example.ecommerce.order.api.OrderLifecycle;
 import com.example.ecommerce.payment.api.AuthorizationOutcome;
 import com.example.ecommerce.payment.api.PaymentOperations;
@@ -24,16 +20,9 @@ import com.example.ecommerce.shared.domain.Money;
 import com.example.ecommerce.shared.domain.id.CustomerId;
 import com.example.ecommerce.shared.domain.id.PaymentId;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
-import java.util.HexFormat;
-import java.util.List;
 import java.util.UUID;
-import java.util.regex.Pattern;
 
 /**
  * Orchestrates checkout as two database transactions separated by an external provider call:
@@ -47,12 +36,9 @@ import java.util.regex.Pattern;
  */
 public final class CheckoutUseCase {
 
-    private static final Pattern KEY_SHAPE = Pattern.compile("^[A-Za-z0-9_.:-]{16,128}$");
-    private static final String OPERATION = "CHECKOUT";
-
     private final CustomerDirectory customers;
     private final CartOperations carts;
-    private final ProductCatalogue catalogue;
+    private final CheckoutPricingPolicy pricing;
     private final StockService stock;
     private final OrderLifecycle orders;
     private final PaymentOperations payments;
@@ -68,7 +54,7 @@ public final class CheckoutUseCase {
                            IdGenerator idGenerator, Duration claimTtl) {
         this.customers = customers;
         this.carts = carts;
-        this.catalogue = catalogue;
+        this.pricing = new CheckoutPricingPolicy(catalogue);
         this.stock = stock;
         this.orders = orders;
         this.payments = payments;
@@ -81,13 +67,13 @@ public final class CheckoutUseCase {
 
     public UseCaseResult<CheckoutResponse> execute(CustomerId customerId, String idempotencyKey,
                                                    Long expectedCartVersion) {
-        if (idempotencyKey == null || !KEY_SHAPE.matcher(idempotencyKey).matches()) {
+        if (!CheckoutIdempotencyPolicy.isValidKey(idempotencyKey)) {
             return UseCaseResult.fail(ErrorCode.IDEMPOTENCY_KEY_INVALID,
                     "Idempotency-Key must be 16-128 characters of [A-Za-z0-9_.:-]");
         }
-        IdempotencyStore.IdempotencyScope scope =
-                new IdempotencyStore.IdempotencyScope(customerId.value(), OPERATION, idempotencyKey);
-        String fingerprint = fingerprint(customerId, expectedCartVersion);
+        IdempotencyStore.IdempotencyScope scope = new IdempotencyStore.IdempotencyScope(customerId.value(),
+                CheckoutIdempotencyPolicy.OPERATION, idempotencyKey);
+        String fingerprint = CheckoutIdempotencyPolicy.fingerprint(customerId, expectedCartVersion);
         Instant now = clock.now();
 
         IdempotencyStore.ClaimResult claim = idempotency.claim(scope, fingerprint, now, claimTtl);
@@ -134,44 +120,22 @@ public final class CheckoutUseCase {
                     "cart changed since it was loaded; refresh the cart and retry");
         }
 
-        boolean priceChanged = false;
-        List<OrderDraftLine> draftLines = new ArrayList<>();
-        List<ReservationLine> reservationLines = new ArrayList<>();
-        Money total = Money.zero(cart.currency());
-
-        for (CartLine line : cart.lines()) {
-            ProductSnapshot product = catalogue.require(line.productId());
-            if (!product.purchasable()) {
-                throw new BusinessRuleViolation(ErrorCode.PRODUCT_NOT_PURCHASABLE,
-                        "product is no longer purchasable: " + line.productId().value());
-            }
-            if (!product.unitPrice().equals(line.unitPrice())) {
-                priceChanged = true;
-            }
-            draftLines.add(new OrderDraftLine(product.productId(), product.name(), product.unitPrice(),
-                    line.quantity()));
-            reservationLines.add(new ReservationLine(product.productId(), line.quantity()));
-            total = total.plus(product.unitPrice().times(line.quantity()));
-        }
-        if (priceChanged) {
-            throw new BusinessRuleViolation(ErrorCode.PRICE_CHANGED,
-                    "prices changed since the cart was updated; review the cart and retry");
-        }
+        CheckoutPricingPolicy.PricedCart priced = pricing.price(cart);
 
         UUID orderId = idGenerator.nextId();
         PaymentId paymentId = new PaymentId(idGenerator.nextId());
 
         // Reserve first: a shortage aborts the transaction before any order exists.
-        stock.reserve(orderId, reservationLines, now);
-        orders.createPending(orderId, customerId, paymentId, draftLines, now);
-        payments.createPending(paymentId.value(), orderId, customerId, total,
+        stock.reserve(orderId, priced.reservationLines(), now);
+        orders.createPending(orderId, customerId, paymentId, priced.draftLines(), now);
+        payments.createPending(paymentId.value(), orderId, customerId, priced.total(),
                 "checkout:" + idempotencyKey, now);
         carts.markCheckedOut(customerId, orderId);
 
         String pendingBody = CheckoutBodies.pending(orderId, paymentId.value(), "PENDING_PAYMENT", 2);
         idempotency.complete(scope, fingerprint, 202, pendingBody, orderId, paymentId.value(), now);
 
-        return new Prepared(orderId, customerId, paymentId, total, pendingBody);
+        return new Prepared(orderId, customerId, paymentId, priced.total(), pendingBody);
     }
 
     private UseCaseResult<CheckoutResponse> finalize(Prepared prepared, AuthorizationOutcome authorization,
@@ -209,16 +173,6 @@ public final class CheckoutUseCase {
 
         idempotency.complete(scope, fingerprint, status, body, orderId, paymentId, now);
         return UseCaseResult.ok(new CheckoutResponse(status, body, false));
-    }
-
-    private String fingerprint(CustomerId customerId, Long expectedCartVersion) {
-        String canonical = "CHECKOUT|" + customerId.value() + "|" + (expectedCartVersion == null ? "" : expectedCartVersion);
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(canonical.getBytes(StandardCharsets.UTF_8));
-            return HexFormat.of().formatHex(digest);
-        } catch (NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 unavailable", e);
-        }
     }
 
     private record Prepared(UUID orderId, CustomerId customerId, PaymentId paymentId, Money total,

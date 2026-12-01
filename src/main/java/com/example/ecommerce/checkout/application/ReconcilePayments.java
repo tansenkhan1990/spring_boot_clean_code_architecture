@@ -9,7 +9,6 @@ import com.example.ecommerce.shared.application.UseCaseResult;
 import com.example.ecommerce.shared.application.port.Clock;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
 import com.example.ecommerce.shared.domain.BusinessRuleViolation;
-import com.example.ecommerce.shared.domain.ErrorCode;
 import com.example.ecommerce.shared.domain.id.CustomerId;
 
 import java.time.Duration;
@@ -65,10 +64,7 @@ public final class ReconcilePayments {
      */
     public UseCaseResult<PaymentView> executeFor(UUID paymentId, CustomerId requester, boolean admin) {
         try {
-            PaymentView payment = payments.require(paymentId);
-            if (!admin && !payment.customerId().equals(requester.value())) {
-                throw new BusinessRuleViolation(ErrorCode.ACCESS_DENIED, "payment belongs to another customer");
-            }
+            PaymentView payment = payments.requireForCustomer(paymentId, requester, admin);
             Instant now = clock.now();
             reconcileOne(payment, now);
             return UseCaseResult.ok(payments.require(paymentId));

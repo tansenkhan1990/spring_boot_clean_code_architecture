@@ -22,7 +22,6 @@ import com.example.ecommerce.order.infrastructure.persistence.OrderPersistenceAd
 import com.example.ecommerce.payment.application.PaymentOperationsService;
 import com.example.ecommerce.payment.application.port.PaymentGateway;
 import com.example.ecommerce.payment.application.port.PaymentRepository;
-import com.example.ecommerce.payment.application.usecase.GetPayment;
 import com.example.ecommerce.payment.infrastructure.gateway.ResilientPaymentGateway;
 import com.example.ecommerce.payment.infrastructure.gateway.SimulatedPaymentGateway;
 import com.example.ecommerce.payment.infrastructure.persistence.PaymentJpaRepository;
@@ -125,10 +124,5 @@ public class CommerceConfiguration {
                                                              AppProperties properties) {
         return new PaymentOperationsService(paymentRepository, paymentGateway, unitOfWork, idGenerator,
                 properties.payment().provider());
-    }
-
-    @Bean
-    public GetPayment getPayment(PaymentRepository paymentRepository, UnitOfWork unitOfWork) {
-        return new GetPayment(paymentRepository, unitOfWork);
     }
 }

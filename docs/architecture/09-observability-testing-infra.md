@@ -140,9 +140,9 @@ noClasses().that().resideInAPackage("..application..")
 
 // no @Service/@Component/@Configuration in application
 // @Transactional only in ..infrastructure..
-// cross-module dependencies must target `..api..` only (bootstrap and web are exempt: the
-// composition root and the inbound adapter are allowed to see module internals)
-// web must not depend on ..infrastructure..
+// cross-module dependencies must target `..api..` only (bootstrap, the composition root, is exempt)
+// inbound web adapters live in each module's ..infrastructure.web.. and must not reach persistence
+// or gateway adapters
 slices().matching("com.example.ecommerce.(*)..").should().beFreeOfCycles().check();
 ```
 
@@ -150,9 +150,13 @@ A meta-test (`domainPurityRuleRejectsADeliberateViolation`) imports a deliberate
 from `com.example.ecommerce.archtestfixture.domain` and asserts the rule throws, so a misconfigured
 rule cannot silently pass everything (closes G-31).
 
-Still to add: `@Entity` classes only in `..infrastructure.persistence..`; `@RestController` classes
-only in `..web..`; no `java.net.http`/`RestClient` in `application`; Spring Modulith
-`ApplicationModules.of(...).verify()` and generated module documentation in CI artifacts.
+Enforced since the last hardening pass: `@Entity` classes only in `..infrastructure..` (shared
+infrastructure keeps its inbox/outbox/idempotency entities beside their adapters); `@RestController`
+classes only in `..infrastructure.web..`; web adapters never reach persistence or gateways;
+`api` packages contain only interfaces/records/enums and never reference module internals; the
+`shared` library never depends on a business module; `application` makes no outbound HTTP calls; and
+`ModularityTest` runs Spring Modulith `ApplicationModules.of(...).verify()` over the eight business
+modules, with each `api` package published as a `@NamedInterface`.
 
 A meta-test asserts that an intentionally violating class (in a test-only package) is rejected — so a
 misconfigured rule cannot silently pass everything.

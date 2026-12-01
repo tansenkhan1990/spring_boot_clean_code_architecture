@@ -5,7 +5,6 @@ import com.example.ecommerce.payment.api.PaymentOperations;
 import com.example.ecommerce.payment.api.PaymentView;
 import com.example.ecommerce.payment.application.port.PaymentGateway;
 import com.example.ecommerce.payment.application.port.PaymentRepository;
-import com.example.ecommerce.payment.domain.AttemptOutcome;
 import com.example.ecommerce.payment.domain.Payment;
 import com.example.ecommerce.shared.application.port.IdGenerator;
 import com.example.ecommerce.shared.application.port.UnitOfWork;
@@ -16,6 +15,7 @@ import com.example.ecommerce.shared.domain.id.CustomerId;
 import com.example.ecommerce.shared.domain.id.PaymentId;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -26,6 +26,7 @@ public final class PaymentOperationsService implements PaymentOperations {
     private final UnitOfWork unitOfWork;
     private final IdGenerator idGenerator;
     private final String providerName;
+    private final AuthorizePayment authorization;
 
     public PaymentOperationsService(PaymentRepository payments, PaymentGateway gateway, UnitOfWork unitOfWork,
                                     IdGenerator idGenerator, String providerName) {
@@ -34,6 +35,7 @@ public final class PaymentOperationsService implements PaymentOperations {
         this.unitOfWork = unitOfWork;
         this.idGenerator = idGenerator;
         this.providerName = providerName;
+        this.authorization = new AuthorizePayment(payments, gateway, unitOfWork, idGenerator);
     }
 
     @Override
@@ -50,53 +52,7 @@ public final class PaymentOperationsService implements PaymentOperations {
 
     @Override
     public AuthorizationOutcome authorize(UUID paymentId, Instant now) {
-        int attemptNumber = unitOfWork.inTransaction(() -> {
-            Payment payment = requireForUpdate(paymentId);
-            int number = payment.startAttempt(idGenerator.nextId(), now);
-            payments.save(payment);
-            return number;
-        });
-
-        Payment payment = unitOfWork.inReadOnlyTransaction(() -> requirePayment(paymentId));
-        PaymentGateway.AuthorizationResult result = gateway.authorize(new PaymentGateway.AuthorizationRequest(
-                paymentId, payment.amount(), payment.id() + ":" + attemptNumber));
-
-        unitOfWork.runInTransaction(() -> {
-            Payment locked = requireForUpdate(paymentId);
-            switch (result) {
-                case PaymentGateway.AuthorizationResult.Approved approved -> {
-                    locked.completeAttempt(attemptNumber, AttemptOutcome.SUCCEEDED, approved.providerReference(),
-                            null, now);
-                    locked.attachProviderReference(approved.providerReference());
-                }
-                case PaymentGateway.AuthorizationResult.Declined declined ->
-                        locked.completeAttempt(attemptNumber, AttemptOutcome.DECLINED, null,
-                                declined.declineCode(), now);
-                case PaymentGateway.AuthorizationResult.Ambiguous ambiguous -> {
-                    locked.completeAttempt(attemptNumber, AttemptOutcome.UNKNOWN, ambiguous.providerReference(),
-                            ambiguous.reason(), now);
-                    // Record the reference even though the outcome is unknown: without it the
-                    // payment can never be reconciled and the money state stays unsettled forever.
-                    if (ambiguous.providerReference() != null) {
-                        locked.attachProviderReference(ambiguous.providerReference());
-                    }
-                }
-                case PaymentGateway.AuthorizationResult.ProviderError error ->
-                        locked.completeAttempt(attemptNumber, AttemptOutcome.ERROR, null, error.reason(), now);
-            }
-            payments.save(locked);
-        });
-
-        return switch (result) {
-            case PaymentGateway.AuthorizationResult.Approved approved ->
-                    AuthorizationOutcome.approved(approved.providerReference());
-            case PaymentGateway.AuthorizationResult.Declined declined ->
-                    AuthorizationOutcome.declined(declined.declineCode());
-            case PaymentGateway.AuthorizationResult.Ambiguous ambiguous ->
-                    AuthorizationOutcome.ambiguous(ambiguous.reason());
-            case PaymentGateway.AuthorizationResult.ProviderError error ->
-                    AuthorizationOutcome.error(error.reason());
-        };
+        return authorization.execute(paymentId, now);
     }
 
     @Override
@@ -132,6 +88,17 @@ public final class PaymentOperationsService implements PaymentOperations {
     }
 
     @Override
+    public PaymentView requireForCustomer(UUID paymentId, CustomerId requester, boolean admin) {
+        return unitOfWork.inReadOnlyTransaction(() -> {
+            Payment payment = requirePayment(paymentId);
+            if (!admin && !payment.customerId().equals(requester)) {
+                throw new BusinessRuleViolation(ErrorCode.ACCESS_DENIED, "payment belongs to another customer");
+            }
+            return toView(payment);
+        });
+    }
+
+    @Override
     public Optional<PaymentView> findByProviderReference(String provider, String providerReference) {
         return unitOfWork.inReadOnlyTransaction(() ->
                 payments.findByProviderReference(provider, providerReference).map(this::toView));
@@ -143,7 +110,7 @@ public final class PaymentOperationsService implements PaymentOperations {
     }
 
     @Override
-    public java.util.List<PaymentView> unresolvedBefore(Instant updatedBefore, int limit) {
+    public List<PaymentView> unresolvedBefore(Instant updatedBefore, int limit) {
         return unitOfWork.inReadOnlyTransaction(() -> payments.findUnresolved(updatedBefore, limit).stream()
                 .map(this::toView)
                 .toList());
@@ -173,7 +140,9 @@ public final class PaymentOperationsService implements PaymentOperations {
     }
 
     PaymentView toView(Payment payment) {
-        return PaymentView.from(payment);
+        return new PaymentView(payment.id().value(), payment.orderId(), payment.customerId().value(),
+                payment.amount(), payment.status().name(), payment.provider(),
+                payment.providerReference().orElse(null), payment.createdAt(), payment.updatedAt());
     }
 
     private Payment requirePayment(UUID paymentId) {

@@ -36,16 +36,17 @@ public final class CancelOrder {
     public UseCaseResult<OrderView> execute(UUID orderId, CustomerId requester, boolean admin) {
         try {
             Instant now = clock.now();
-            Order order = unitOfWork.inTransaction(() -> {
+            // The cancellation and the stock release share one transaction: if release fails the
+            // order must not stay cancelled with its reservation still active.
+            return unitOfWork.inTransaction(() -> {
                 Order loaded = orders.findByIdForUpdate(new OrderId(orderId))
                         .orElseThrow(() -> new BusinessRuleViolation(ErrorCode.ORDER_NOT_FOUND, "order not found"));
                 loaded.ensureOwnedBy(requester, admin);
                 loaded.cancel("CUSTOMER_CANCELLED", now);
                 orders.save(loaded);
-                return loaded;
+                stock.release(orderId, now);
+                return UseCaseResult.ok(GetOrder.OrderLifecycleViewMapper.toView(loaded));
             });
-            stock.release(orderId, now);
-            return UseCaseResult.ok(GetOrder.OrderLifecycleViewMapper.toView(order));
         } catch (BusinessRuleViolation e) {
             return UseCaseResult.fail(e.code(), e.detail());
         }

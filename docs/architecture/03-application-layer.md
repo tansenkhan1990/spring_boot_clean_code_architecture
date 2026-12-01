@@ -46,9 +46,11 @@ Each use case is a single class with one public `execute` method, constructor-in
 
 ### Payment
 
-`InitiatePayment` (`ORDER_NOT_FOUND`, `ORDER_ALREADY_PAID`), `ConfirmPayment`
-(`PAYMENT_NOT_FOUND`, `PAYMENT_ALREADY_FINAL`), `HandlePaymentWebhook`
-(`INVALID_SIGNATURE`, `UNKNOWN_PAYMENT`), `ReconcilePayment` (worker), `GetPayment`.
+`PaymentOperationsService` implements the published `PaymentOperations` contract; the provider
+round-trip is isolated in `AuthorizePayment` (`ORDER_NOT_FOUND`, `PAYMENT_NOT_FOUND`,
+`PAYMENT_ALREADY_FINAL`, `ACCESS_DENIED`). `HandlePaymentWebhook` and `ReconcilePayments` live in
+`checkout` because applying an outcome spans payment, order, stock and cart. Reads for HTTP go
+through `PaymentOperations.requireForCustomer`, which enforces ownership in the module.
 
 ### Checkout
 

@@ -9,14 +9,21 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 /**
  * Application entry point.
  *
- * <p>Component scanning is deliberately limited to the {@code bootstrap} and {@code web} packages:
- * the domain and application layers contain no Spring annotations at all, and the infrastructure
- * adapters are instantiated explicitly by the {@code bootstrap} configuration classes. That is what
- * keeps the dependency direction pointing inwards.</p>
+ * <p>Component scanning is limited to the composition root and the inbound HTTP adapters, which
+ * live in each module's {@code infrastructure.web} package. The domain and application layers
+ * contain no Spring annotations at all, and the infrastructure adapters are instantiated
+ * explicitly by the {@code bootstrap} configuration classes. That is what keeps the dependency
+ * direction pointing inwards.</p>
  */
 @SpringBootApplication(scanBasePackages = {
         "com.example.ecommerce.bootstrap",
-        "com.example.ecommerce.web"
+        "com.example.ecommerce.shared.infrastructure.web",
+        "com.example.ecommerce.identity.infrastructure.web",
+        "com.example.ecommerce.customer.infrastructure.web",
+        "com.example.ecommerce.catalogue.infrastructure.web",
+        "com.example.ecommerce.cart.infrastructure.web",
+        "com.example.ecommerce.order.infrastructure.web",
+        "com.example.ecommerce.checkout.infrastructure.web"
 })
 @EnableConfigurationProperties(AppProperties.class)
 @EnableScheduling

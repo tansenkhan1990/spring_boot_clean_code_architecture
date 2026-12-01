@@ -8,7 +8,7 @@ aggregate family, one set of domain invariants, one published contract.
 
 | Module | Owns | Aggregates | Publishes (sync API) | Publishes (integration events) |
 |--------|------|-----------|----------------------|-------------------------------|
-| `identity` | Accounts, credentials, roles, tokens | `Account` | `AccountLookup`, `CredentialVerifier`, `TokenIssuer`, `AccountRegistration` | `identity.account.registered.v1` |
+| `identity` | Accounts, credentials, roles, tokens | `Account` | — (no sibling module calls identity; its HTTP adapter lives in `identity/infrastructure/web`) | `identity.account.registered.v1` |
 | `customer` | Customer profile, contact details | `Customer` | `CustomerDirectory` (`exists`, `profileOf`, `ensureForAccount`) | `customer.customer.registered.v1` |
 | `catalogue` | Products, categories, prices, status | `Product`, `Category` | `ProductCatalogue` (`purchasableSnapshot(ProductId)`, price/status reads) | `catalogue.product.created.v1`, `catalogue.product.price-changed.v1`, `catalogue.product.deactivated.v1` |
 | `inventory` | Stock levels, reservations, expiry | `InventoryItem` | `StockService` (`reserve`, `release`, `commit`, `available`) | `inventory.stock.reserved.v1`, `inventory.reservation.released.v1`, `inventory.reservation.committed.v1` |
@@ -35,7 +35,7 @@ Rows depend on columns. `✔` = compile-time allowed, `api` = only the target's 
 | catalogue | api | – | – | ✔ | – | – | – | – | – | – |
 | inventory | api | – | – | api | ✔ | – | – | – | – | – |
 | cart | api | – | – | api | – | ✔ | – | – | – | – |
-| order | api | – | api | api | – | – | ✔ | – | – | – |
+| order | api | – | api | api | api | – | ✔ | – | – | – |
 | payment | api | – | – | api | – | – | api | ✔ | – | – |
 | checkout | api | api | api | api | api | api | api | api | ✔ | – |
 | bootstrap | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ | ✔ |
@@ -76,8 +76,7 @@ checkout cannot commit. The alternative (all-event choreography) is rejected in 
 
 ```
 identity/
-├── api/                     # published: AccountLookup, AccountRegistration, AccountSummary
-├── domain/
+├── domain/                  # no api/: identity is driven by its own web adapter, not by peers
 │   ├── Account.java         # aggregate root, state machine
 │   ├── AccountId.java       # typed id
 │   ├── EmailAddress.java    # value object, normalisation + validation
