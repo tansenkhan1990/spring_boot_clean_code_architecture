@@ -6,7 +6,6 @@ import com.example.ecommerce.shared.application.port.OutboxRecord;
 import com.example.ecommerce.shared.application.port.OutboxStore;
 import com.example.ecommerce.shared.domain.DomainEvent;
 import org.slf4j.MDC;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -67,7 +66,7 @@ public final class OutboxStoreAdapter implements OutboxStore {
     @Override
     @Transactional
     public List<OutboxRecord> claimPending(int limit, Instant now) {
-        return repository.claimPending(now, PageRequest.of(0, Math.max(1, limit))).stream()
+        return repository.claimPending(now, Math.max(1, limit)).stream()
                 .map(entity -> new OutboxRecord(entity.getId(), entity.getAggregateType(), entity.getAggregateId(),
                         entity.getEventType(), entity.getEventVersion(), entity.getTopic(),
                         entity.getPartitionKey(), entity.getPayload(), entity.getHeaders(),

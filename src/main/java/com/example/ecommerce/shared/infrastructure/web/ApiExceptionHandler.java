@@ -47,8 +47,12 @@ public class ApiExceptionHandler {
                                                          HttpServletRequest request) {
         // An invariant violation means the aggregate was driven into an impossible state: a bug.
         log.error("invariant violation path={}", request.getRequestURI(), violation);
-        return respond(ProblemDetails.of(ErrorCode.VALIDATION_FAILED,
-                "the request could not be completed", request.getRequestURI()));
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.INTERNAL_SERVER_ERROR,
+                "the request could not be completed");
+        problem.setTitle("Internal Server Error");
+        problem.setInstance(URI.create(request.getRequestURI()));
+        problem.setProperty("code", "INTERNAL_ERROR");
+        return respond(problem);
     }
 
     @ExceptionHandler(PersistenceConflictException.class)

@@ -8,6 +8,9 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.UUID;
@@ -15,18 +18,25 @@ import java.util.UUID;
 /**
  * HMAC-SHA256 webhook verification with a constant-time comparison.
  *
- * <p>The signature is computed over the raw request body, so the controller must pass the body
- * through untouched. A missing or malformed signature is rejected before any state is read, which
- * is what keeps an unauthenticated caller from probing payment references.</p>
+ * <p>The signature is computed over the timestamp and raw request body, so the controller must
+ * pass both values through untouched. A missing, stale or malformed signature is rejected before
+ * any state is read, which keeps an unauthenticated caller from probing payment references.</p>
  */
 public final class HmacPaymentWebhookVerifier implements PaymentWebhookVerifier {
 
     private static final String ALGORITHM = "HmacSHA256";
+    private static final Duration TIMESTAMP_TOLERANCE = Duration.ofSeconds(300);
 
     private final String secret;
+    private final Clock clock;
 
     public HmacPaymentWebhookVerifier(String secret) {
+        this(secret, Clock.systemUTC());
+    }
+
+    HmacPaymentWebhookVerifier(String secret, Clock clock) {
         this.secret = Objects.requireNonNull(secret, "secret");
+        this.clock = Objects.requireNonNull(clock, "clock");
     }
 
     @Override
@@ -39,7 +49,8 @@ public final class HmacPaymentWebhookVerifier implements PaymentWebhookVerifier 
         if (signatureHeader == null || signatureHeader.isBlank()) {
             throw new BusinessRuleViolation(ErrorCode.INVALID_SIGNATURE, "missing signature header");
         }
-        String expected = sign(rawBody == null ? "" : rawBody);
+        verifyTimestamp(headers);
+        String expected = sign(headers.timestamp() + "." + (rawBody == null ? "" : rawBody));
         if (!MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
                 normalise(signatureHeader).getBytes(StandardCharsets.UTF_8))) {
             throw new BusinessRuleViolation(ErrorCode.INVALID_SIGNATURE, "signature does not match");
@@ -69,6 +80,26 @@ public final class HmacPaymentWebhookVerifier implements PaymentWebhookVerifier 
             return UUID.fromString(value.trim());
         } catch (IllegalArgumentException e) {
             throw new BusinessRuleViolation(ErrorCode.VALIDATION_FAILED, "eventId must be a UUID");
+        }
+    }
+
+    private void verifyTimestamp(WebhookHeaders headers) {
+        if (headers == null || headers.timestamp() == null || headers.timestamp().isBlank()) {
+            throw new BusinessRuleViolation(ErrorCode.INVALID_SIGNATURE, "missing timestamp header");
+        }
+        Instant timestamp;
+        try {
+            timestamp = Instant.parse(headers.timestamp());
+        } catch (RuntimeException isoException) {
+            try {
+                timestamp = Instant.ofEpochSecond(Long.parseLong(headers.timestamp()));
+            } catch (RuntimeException epochException) {
+                throw new BusinessRuleViolation(ErrorCode.INVALID_SIGNATURE, "timestamp is malformed");
+            }
+        }
+        Duration age = Duration.between(timestamp, clock.instant()).abs();
+        if (age.compareTo(TIMESTAMP_TOLERANCE) > 0) {
+            throw new BusinessRuleViolation(ErrorCode.INVALID_SIGNATURE, "timestamp is outside the allowed window");
         }
     }
 
